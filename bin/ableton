@@ -362,6 +362,9 @@ if ! configure_ableton_graphics; then
   exit 1
 fi
 compose_launch_overrides
+launch_wine=wine
+startup_volume_mount=()
+startup_volume_cache=no
 waydaw_select_startup_volume_cache
 if [[ "$diagnostic_no_registry" == 1 || "$window_driver" == wayland ]]; then
   registry_mutation_enabled=no

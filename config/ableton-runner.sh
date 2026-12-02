@@ -153,9 +153,6 @@ waydaw_prepare_proton_prefix() {
 # These outputs are read by bin/ableton.
 # shellcheck disable=SC2034
 waydaw_select_startup_volume_cache() {
-  launch_wine=wine
-  startup_volume_mount=()
-  startup_volume_cache=no
   [[ "${WAYDAW_ABLETON_RUNNER:-}" == proton-exp ]] || return 0
   local marker="${XDG_CONFIG_HOME:-$HOME/.config}/waydaw/ableton-volume-cache.sha256"
   [[ -f "$marker" ]] || return 0
