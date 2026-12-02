@@ -68,8 +68,7 @@ waydaw_bome_exit_code() {
 }
 
 waydaw_bome_status_code() {
-  local log_file="$1" receipt="$2" directory result_file path owner_valid=0 ready
-  local -a owner=()
+  local log_file="$1" receipt="$2" directory result_file path owner_running=0 ready
   # Legacy session records have no log path. Never guess from another session.
   [[ -n "$log_file" ]] || return 0
   directory="${log_file%/*}"
@@ -92,18 +91,12 @@ waydaw_bome_status_code() {
   elif [[ ! -e "$receipt" && ! -L "$receipt" ]]; then
     return 0
   fi
-  if [[ -f "$receipt" ]] && { mapfile -n 5 -t owner < "$receipt"; } 2>/dev/null \
-      && [[ ( ${#owner[@]} -eq 3 || ( ${#owner[@]} -eq 4 && "${owner[3]:-}" == waiting ) )
-         && "${owner[0]:-}" =~ ^[1-9][0-9]*$ && "${owner[0]}" != 1
-         && "${owner[1]:-}" =~ ^[0-9]+$ && "${owner[2]:-}" == process-group-v1 ]] \
-      && waydaw_same_process "${owner[0]}" "${owner[1]}" "${owner[0]}"; then
-    owner_valid=1
-  fi
+  if waydaw_worker_running "$receipt"; then owner_running=1; fi
   # Completion publishes the result before the waiting receipt. Re-read after
   # checking ownership to include a result published during this inspection.
   if [[ -e "$result_file" || -L "$result_file" ]]; then
     waydaw_bome_exit_code "$result_file"
-  elif [[ "$owner_valid" == 0 || ${#owner[@]} -eq 4 ]]; then
+  elif [[ "$owner_running" == 0 ]]; then
     printf '1\n'
   fi
   return 0

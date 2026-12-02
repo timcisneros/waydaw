@@ -84,9 +84,11 @@ fresh input. It sends releases for notes it was tracking on either controller
 and retries any releases that ALSA rejects.
 If a Note On send returns an error, the relay still tracks the note for
 release because some subscribed receivers may already have received it.
-When WayDAW stops the relay, it releases held notes before closing the ports.
-It retries rejected releases for up to half a second and logs any that remain
-pending at exit.
+WayDAW stops the relay before it stops Live or Bome, so their open MIDI inputs
+can receive the final note releases. The relay retries rejected releases for up
+to half a second and logs any that remain pending at exit. If the relay fails
+during a session, `waydaw status` reports `session=degraded` and
+`controller_relay=failed`.
 
 With WayDAW closed, build the relay using your distribution's ALSA
 development headers and enable it in your local configuration.

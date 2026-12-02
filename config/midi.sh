@@ -21,6 +21,17 @@ waydaw_midi_mode() {
   esac
 }
 
+waydaw_controller_relay_failed() {
+  local log_file="$1" receipt="$2" directory result
+  [[ -n "$log_file" ]] || return 1
+  directory="${log_file%/*}"
+  result="$directory/controller-relay.result"
+  [[ ! -e "$result" && ! -L "$result" ]] || return 0
+  # Readiness records participation even if the worker's receipt disappears.
+  [[ -f "$directory/controller-relay.ready" || -e "$receipt" || -L "$receipt" ]] || return 1
+  ! waydaw_worker_running "$receipt" || [[ -e "$result" || -L "$result" ]]
+}
+
 waydaw_maintain_launch_control_xl() {
   local root="$1" report status
   local config_file="${XDG_CONFIG_HOME:-$HOME/.config}/waydaw/launch-control-xl-reconnect"

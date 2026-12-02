@@ -56,7 +56,8 @@ has_recording_settings() {
 }
 stop_workers() {
   local name result=0
-  for name in authorization ableton bome controller-relay bridge; do
+  # Release controller notes while Live and Bome still have their inputs open.
+  for name in authorization controller-relay ableton bome bridge; do
     waydaw_stop_worker "$runtime_dir/$name.state" "$name" || result=1
   done
   return "$result"
@@ -169,7 +170,7 @@ case "$command" in
       if [[ -n "$bome_exit" ]]; then
         [[ "$bome_exit" == 0 ]] || session_health=degraded
       fi
-      if [[ -n "${session[4]:-}" && -f "${session[4]%/*}/controller-relay.result" ]]; then
+      if waydaw_controller_relay_failed "${session[4]:-}" "$runtime_dir/controller-relay.state"; then
         session_health=degraded
         relay_failed=1
       fi
@@ -390,6 +391,7 @@ if [[ "$controller_relay_enabled" == 1 ]]; then
     sleep 0.05
   done
   [[ ! -f "$log_dir/controller-relay.result" ]] || fail "Controller relay exited. See $relay_log."
+  touch "$log_dir/controller-relay.ready"
 fi
 
 waydaw_prepare_proton_prefix

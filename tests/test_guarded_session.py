@@ -935,6 +935,68 @@ exec /usr/bin/tee "$@"
         self.assertEqual(result.returncode, 0, result.stdout)
         process.communicate(timeout=8)
 
+    def enable_controller_relay(self, on_stop):
+        config = Path(self.env["XDG_CONFIG_HOME"]) / "waydaw"
+        config.mkdir(parents=True, exist_ok=True)
+        (config / "controller-relay").touch()
+        relay = self.root / ".local-tools/waydaw-midi/relay"
+        relay.parent.mkdir(parents=True, exist_ok=True)
+        self.script(relay, on_stop + '''
+echo controller_relay=ready
+while :; do sleep 0.03; done
+''')
+
+    def test_controller_relay_releases_before_live_and_bome_stop(self):
+        self.enable_controller_relay('''
+release() {
+    for receiver in ableton bome; do
+        if read -r owner < "$XDG_RUNTIME_DIR/waydaw/$receiver.state" && kill -0 "$owner"; then
+            printf 'relay-release:%s\\n' "$receiver" >> "$TEST_EVENTS"
+        fi
+    done
+    exit 143
+}
+trap release TERM
+''')
+        for crash in (False, True):
+            with self.subTest(crash=crash):
+                self.events.unlink(missing_ok=True)
+                self.stop.unlink(missing_ok=True)
+                process = self.launch("--with-bome", TEST_WINE_HOLD="1")
+                self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), process)
+                if crash:
+                    process.kill()
+                    process.wait(timeout=3)
+                stopped = self.run_command("stop")
+                self.assertEqual(stopped.returncode, 0, stopped.stdout)
+                process.communicate(timeout=4)
+                releases = [line for line in self.event_text().splitlines() if line.startswith("relay-release:")]
+                self.assertEqual(releases, ["relay-release:ableton", "relay-release:bome"])
+                self.assertIn("session=stopped", self.run_command("status").stdout)
+
+    def test_status_reports_missing_controller_relay_without_result(self):
+        self.enable_controller_relay("")
+        process = self.launch(TEST_WINE_HOLD="1")
+        self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), process)
+        runtime = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw"
+        receipt = runtime / "controller-relay.state"
+        owner = int(receipt.read_text().splitlines()[0])
+        log_dir = Path((runtime / "session.state").read_text().splitlines()[4]).parent
+        self.assertIn("session=running", self.run_command("status").stdout)
+        os.killpg(owner, signal.SIGKILL)
+        self.wait_for(lambda: self.process_birth(owner) is None, process)
+        self.assertFalse((log_dir / "controller-relay.result").exists())
+        for receipt_present in (True, False):
+            with self.subTest(receipt_present=receipt_present):
+                if not receipt_present:
+                    receipt.unlink()
+                status = self.run_command("status").stdout
+                self.assertIn("session=degraded", status)
+                self.assertIn("controller_relay=failed", status)
+                self.assertIsNone(process.poll())
+        stopped = self.run_command("stop")
+        self.assertEqual(stopped.returncode, 0, stopped.stdout)
+
     def test_bome_preflight_and_launcher_accept_same_alternate_filename(self):
         directory = self.prefix / "drive_c/Program Files/Bome MIDI Translator Pro"
         executable = directory / "Bome MIDI Translator Pro.exe"

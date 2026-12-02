@@ -22,6 +22,15 @@ waydaw_same_process() {
   [[ -n "$2" && "$(waydaw_process_start "$1" "${3:-}" || true)" == "$2" ]]
 }
 
+waydaw_worker_running() {
+  local receipt="$1"
+  local -a owner=()
+  [[ -f "$receipt" ]] && { mapfile -n 4 -t owner < "$receipt"; } 2>/dev/null &&
+    [[ ${#owner[@]} == 3 && "${owner[0]}" =~ ^[1-9][0-9]*$ && "${owner[0]}" != 1 &&
+       "${owner[1]}" =~ ^[0-9]+$ && "${owner[2]}" == process-group-v1 ]] &&
+    waydaw_same_process "${owner[0]}" "${owner[1]}" "${owner[0]}"
+}
+
 waydaw_wait_process_exit() {
   local pid="$1" birth="$2" deadline=$((SECONDS + $3))
   while waydaw_same_process "$pid" "$birth"; do
