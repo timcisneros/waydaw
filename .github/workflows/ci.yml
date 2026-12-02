@@ -18,20 +18,23 @@ jobs:
           bash -n config/env
           find config compat -name '*.sh' -print0 | xargs -0 -r bash -n
       - name: Install verification tools
-        run: sudo apt-get update && sudo apt-get install -y shellcheck desktop-file-utils gcc-mingw-w64-x86-64 nodejs libjack-jackd2-dev libpipewire-0.3-dev
+        run: sudo apt-get update && sudo apt-get install -y shellcheck desktop-file-utils gcc-mingw-w64-x86-64 nodejs libjack-jackd2-dev libpipewire-0.3-dev libasound2-dev
       - name: Check supported launcher scripts
         run: |
           shellcheck --severity=warning --exclude=SC1090,SC1091 \
-            bin/waydaw bin/waydaw-desktop bin/install-waydaw-desktop bin/session bin/kill-session \
+            bin/waydaw bin/waydaw-desktop bin/install-waydaw-desktop bin/fl-studio bin/session bin/kill-session \
             bin/kill-system-session bin/ableton-proton-cleanup \
             bin/verify-proton-runner-mode config/prefix-safety.sh config/validated-runtime.sh config/session-lifecycle.sh config/bome.sh config/midi.sh config/authorization.sh \
             bin/midi-route-inspect bin/midi-route-example bin/apply-live-routes bin/clear-live-routes bin/bome-validation-check bin/bome-validation-route bin/launchpad-route-temp bin/launchpad-unroute-temp \
             bin/ableton bin/bome bin/ableton-proton-normalize-placement \
-            config/ableton-runner.sh bin/ableton-kwin-decoration-controller \
+            config/ableton-runner.sh config/fl-studio-runner.sh bin/ableton-kwin-decoration-controller \
             bin/check bin/check-system bin/ableton-wayland bin/session-status bin/wineasio-check \
-            compat/ableton-sizing-shim/build.sh compat/waydaw-launch/build.sh compat/waydaw-recording/build.sh
-      - name: Build the recording profile helper
-        run: ./compat/waydaw-recording/build.sh
+            compat/ableton-sizing-shim/build.sh compat/waydaw-launch/build.sh compat/waydaw-recording/build.sh compat/waydaw-midi/build.sh \
+            compat/ableton-startup-cache/build.sh compat/fl-studio-wine/build.sh
+      - name: Build the recording and controller helpers
+        run: |
+          ./compat/waydaw-recording/build.sh
+          ./compat/waydaw-midi/build.sh
       - name: Verify isolated launch and recovery behavior
         run: ./bin/verify-proton-runner-mode
       - name: Verify KWin controller compatibility
@@ -55,4 +58,31 @@ jobs:
           sha256sum .local-tools/waydaw-launch/wait-bome.exe > /tmp/launch-helper.sha256
           ./compat/waydaw-launch/build.sh
           sha256sum --check /tmp/launch-helper.sha256
+
+  wine-modules:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [ableton-startup-cache, fl-studio-wine]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Wine build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf bison flex gcc-mingw-w64-x86-64 \
+            rpm2cpio cpio libx11-dev libxext-dev libxcomposite-dev libxcursor-dev \
+            libxi-dev libxfixes-dev libxinerama-dev libxrandr-dev libxxf86vm-dev
+      - name: Build the patched Wine module from pinned source
+        env:
+          MODULE: ${{ matrix.module }}
+        run: |
+          case "$MODULE" in
+            ableton-startup-cache)
+              ./compat/ableton-startup-cache/build.sh --compile-only "$RUNNER_TEMP/ableton-startup-cache"
+              ;;
+            fl-studio-wine)
+              ./compat/fl-studio-wine/build.sh --driver-only "$RUNNER_TEMP/fl-studio-wine"
+              ;;
+          esac
 
