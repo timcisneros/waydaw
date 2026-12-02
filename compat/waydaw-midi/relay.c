@@ -75,15 +75,16 @@ static void relay_event(snd_seq_t *seq, struct controller *controller, snd_seq_e
             return;
     }
     int result = forward(seq, controller, event);
-    if (result >= 0) {
-        if (state)
-            *state = (struct note_state){ .held = note_on };
-    } else {
+    if (result < 0)
         fprintf(stderr, "%s: MIDI send failed: %s\n", controller->name, snd_strerror(result));
-        if (state && state->held && !note_on) {
-            state->release_type = event->type;
-            state->release_velocity = note->velocity;
-        }
+    if (!state)
+        return;
+    // ALSA may report an error after delivering a press to some subscribers.
+    if (note_on || result >= 0) {
+        *state = (struct note_state){ .held = note_on };
+    } else if (state->held) {
+        state->release_type = event->type;
+        state->release_velocity = note->velocity;
     }
 }
 

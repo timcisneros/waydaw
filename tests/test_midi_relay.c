@@ -190,12 +190,21 @@ int main(void)
     assert(delivered == 3);
     send_note(&controller, SND_SEQ_EVENT_NOTEOFF, 0);
 
-    // A dropped press never becomes a held note.
+    // An error can mean partial delivery. A later disconnect must release
+    // the note, even if the first release also fails.
     delivered = 0;
     drop_next = true;
     send_note(&controller, SND_SEQ_EVENT_NOTEON, 64);
+    assert(controller.notes[1][61].held);
+    release_notes(NULL, &controller, false);
+    assert(delivered == 0);
+    drop_next = true;
     release_notes(NULL, &controller, true);
     assert(delivered == 0);
+    release_notes(NULL, &controller, false);
+    expect_note(0, SND_SEQ_EVENT_NOTEOFF, 0);
+    release_notes(NULL, &controller, false);
+    assert(delivered == 1 && !controller.notes[1][61].held);
     test_input_overflow();
     test_buffered_input_after_full_batch();
     puts("MIDI relay note delivery, retry, overflow, and buffered input checks passed.");

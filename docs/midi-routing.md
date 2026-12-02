@@ -82,6 +82,8 @@ physical devices are unplugged. The main XL MIDI port is the one relayed.
 After an ALSA input overflow, the relay keeps those ports and resumes forwarding
 fresh input. It sends releases for notes it was tracking on either controller
 and retries any releases that ALSA rejects.
+If a Note On send returns an error, the relay still tracks the note for
+release because some subscribed receivers may already have received it.
 
 With WayDAW closed, build the relay using your distribution's ALSA
 development headers and enable it in your local configuration.
