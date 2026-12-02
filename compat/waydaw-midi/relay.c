@@ -189,6 +189,21 @@ static long long milliseconds(void)
     return 1000LL * now.tv_sec + now.tv_nsec / 1000000;
 }
 
+static int wait_for_input(snd_seq_t *seq, struct pollfd *input, long long scan_due)
+{
+    // ALSA may already have fetched events from the sequencer file descriptor.
+    int result = snd_seq_event_input_pending(seq, 0);
+    if (result != 0)
+        return result;
+    long long remaining = scan_due - milliseconds();
+    result = poll(input, 1, remaining > 0 ? (int)remaining : 0);
+    if (result < 0)
+        return errno == EINTR ? 0 : -errno;
+    if (input->revents & (POLLHUP | POLLNVAL))
+        return -EIO;
+    return result;
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -228,14 +243,10 @@ int main(void)
                 follow(seq, input, &controllers[i]);
             next_scan = now + 300;
         }
-        result = poll(&poll_input, 1, (int)(next_scan - now));
-        if (result < 0 && errno == EINTR)
-            continue;
-        if (result < 0 || (poll_input.revents & (POLLHUP | POLLNVAL)))
+        result = wait_for_input(seq, &poll_input, next_scan);
+        if (result < 0)
             goto failed;
-        if (result == 0)
-            continue;
-        if (drain_input(seq, input, controllers, sizeof(controllers) / sizeof(*controllers)) < 0)
+        if (result > 0 && drain_input(seq, input, controllers, sizeof(controllers) / sizeof(*controllers)) < 0)
             goto failed;
     }
 

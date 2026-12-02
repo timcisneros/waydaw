@@ -2,7 +2,11 @@
 #define main relay_main
 #define snd_seq_event_output_direct mock_output_direct
 #define snd_seq_event_input mock_event_input
+#define snd_seq_event_input_pending mock_input_pending
+#define poll mock_poll
 #include "../compat/waydaw-midi/relay.c"
+#undef poll
+#undef snd_seq_event_input_pending
 #undef snd_seq_event_input
 #undef snd_seq_event_output_direct
 #undef main
@@ -10,18 +14,40 @@
 
 static bool drop_next;
 static unsigned int delivered;
-static snd_seq_event_t output[8];
+static snd_seq_event_t output[130];
 static const int *input_results;
 static size_t input_count;
 static snd_seq_event_t input_event;
+static bool kernel_ready;
+static unsigned int polls;
+static int poll_timeout;
+
+int mock_input_pending(snd_seq_t *seq, int fetch_sequencer)
+{
+    (void)seq;
+    assert(!fetch_sequencer);
+    return kernel_ready ? 0 : (int)input_count;
+}
+
+int mock_poll(struct pollfd *fds, nfds_t count, int timeout)
+{
+    assert(count == 1 && timeout >= 0);
+    ++polls;
+    poll_timeout = timeout;
+    fds[0].revents = kernel_ready ? POLLIN : 0;
+    kernel_ready = false;
+    return fds[0].revents != 0;
+}
 
 int mock_event_input(snd_seq_t *seq, snd_seq_event_t **event)
 {
     (void)seq;
+    static snd_seq_event_t received;
     if (!input_count)
         return -EAGAIN;
     --input_count;
-    *event = &input_event;
+    received = input_event;
+    *event = &received;
     return *input_results++;
 }
 
@@ -91,6 +117,40 @@ static void test_input_overflow(void)
     assert(delivered == 5);
 }
 
+static void test_buffered_input_after_full_batch(void)
+{
+    struct controller controller = {
+        .name = "Burst fixture", .output = 1, .connected = true, .source = { 30, 0 },
+    };
+    struct pollfd input = { .events = POLLIN };
+    int burst[129];
+    for (size_t i = 0; i < sizeof(burst) / sizeof(*burst); ++i)
+        burst[i] = 1;
+    delivered = 0;
+    send_note(&controller, SND_SEQ_EVENT_NOTEON, 64);
+    input_results = burst;
+    input_count = sizeof(burst) / sizeof(*burst);
+    kernel_ready = true;
+    snd_seq_ev_clear(&input_event);
+    snd_seq_ev_set_controller(&input_event, 1, 12, 1);
+    input_event.source = controller.source;
+    input_event.dest.port = 3;
+    assert(wait_for_input(NULL, &input, milliseconds() + 300) > 0);
+    assert(drain_input(NULL, 3, &controller, 1) == 0);
+    // Return to the caller after a full batch so it can service controller scans.
+    assert(polls == 1 && delivered == 129 && input_count == 1);
+    assert(controller.notes[1][61].held);
+
+    // The last event is now buffered in ALSA, with no input on the kernel fd.
+    snd_seq_ev_set_noteoff(&input_event, 1, 61, 0);
+    assert(wait_for_input(NULL, &input, milliseconds() + 300) > 0);
+    assert(drain_input(NULL, 3, &controller, 1) == 0);
+    assert(polls == 1 && delivered == 130 && !controller.notes[1][61].held);
+    expect_note(129, SND_SEQ_EVENT_NOTEOFF, 0);
+    assert(wait_for_input(NULL, &input, milliseconds() - 1) == 0);
+    assert(polls == 2 && poll_timeout == 0);
+}
+
 int main(void)
 {
     struct controller controller = { .name = "Fixture", .connected = true };
@@ -137,6 +197,7 @@ int main(void)
     release_notes(NULL, &controller, true);
     assert(delivered == 0);
     test_input_overflow();
-    puts("MIDI relay note delivery, retry, and input overflow checks passed.");
+    test_buffered_input_after_full_batch();
+    puts("MIDI relay note delivery, retry, overflow, and buffered input checks passed.");
     return 0;
 }
