@@ -355,7 +355,6 @@ wait_worker_result() {
     kill -0 "$pid" 2>/dev/null || fail "$name process owner exited unexpectedly."
     sleep 0.05
   done
-  check_bome_runtime
   return "$(cat "$log_dir/$name.result")"
 }
 
@@ -374,13 +373,13 @@ notify_runtime_failure() {
 }
 
 check_bome_runtime() {
-  local message temporary live_open=0
+  local closing="${1:-0}" message temporary live_open=0
   [[ "$with_bome" == 1 && -z "$bome_runtime_exit" ]] || return 0
   if [[ -f "$log_dir/bome.result" ]]; then
     bome_runtime_exit="$(waydaw_worker_exit_code "$log_dir/bome.result")"
     message="Bome exited with code $bome_runtime_exit. MIDI translation is unavailable."
-  elif (( SECONDS >= bome_owner_check )); then
-    # Check identity once per second; result-file polling stays inexpensive.
+  elif [[ "$closing" == 1 ]] || (( SECONDS >= bome_owner_check )); then
+    # Throttle identity checks while Live is running and always check on exit.
     bome_owner_check=$((SECONDS + 1))
     waydaw_same_process "$bome_pid" "$bome_birth" "$bome_pid" && return 0
     bome_runtime_exit=1
@@ -400,7 +399,7 @@ check_bome_runtime() {
     printf 'bome_exit=0; Bome closed normally.\n' || true
     return 0
   fi
-  if [[ ! -f "$log_dir/ableton.result" ]]; then
+  if [[ "$closing" == 0 && ! -f "$log_dir/ableton.result" ]]; then
     message+=' Ableton remains open so you can save before restarting WayDAW.'
     live_open=1
   fi
@@ -515,6 +514,7 @@ else
 fi
 result=0
 wait_worker_result ableton "$worker_pid" || result=$?
+check_bome_runtime 1
 check_controller_relay_runtime 1
 if [[ -n "$bome_runtime_exit" && "$bome_runtime_exit" != 0 ]]; then
   printf 'ERROR: Bome failed during this session (exit=%s); inspect %s/logs/bome.log.\n' "$bome_runtime_exit" "$ROOT_DIR" >&2 || true

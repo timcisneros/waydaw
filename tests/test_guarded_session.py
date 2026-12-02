@@ -1222,6 +1222,50 @@ exit 23
         process.communicate(timeout=8)
         self.assertEqual(process.returncode, 1)
 
+    def test_bome_owner_loss_after_recent_check_is_reported_at_live_close(self):
+        gate = self.home / "bome-check"
+        release = self.home / "release-bome-check"
+        self.releases.add(release)
+        self.env.update(TEST_BOME_CHECK=str(gate), TEST_BOME_CHECK_RELEASE=str(release))
+        launcher = self.root / "bin/waydaw"
+        check = '    waydaw_same_process "$bome_pid" "$bome_birth" "$bome_pid" && return 0'
+        code = launcher.read_text()
+        self.assertEqual(code.count(check), 1)
+        # Hold the first successful identity check until Live's result exists.
+        # Keep the next polling deadline in the future on slow runners.
+        launcher.write_text(code.replace(check, '''
+    if waydaw_same_process "$bome_pid" "$bome_birth" "$bome_pid"; then
+      if [[ ! -f "$TEST_BOME_CHECK" ]]; then
+        bome_owner_check=$((SECONDS + 60))
+        touch "$TEST_BOME_CHECK"
+        while [[ ! -f "$TEST_BOME_CHECK_RELEASE" ]]; do sleep .02; done
+      fi
+      return 0
+    fi'''))
+        self.script(self.fake / "kdialog", 'printf "dialog:%s\\n" "$*" >> "$TEST_EVENTS"')
+        launch = self.start_command("start", "--with-bome", executable="waydaw-desktop",
+                                    env={"TEST_WINE_HOLD": "1"})
+        self.wait_for(gate.exists, launch)
+        runtime = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw"
+        owner, birth, _ = (runtime / "bome.state").read_text().splitlines()
+        owner_pid = int(owner)
+        self.assertEqual(self.fixture_processes().get(owner_pid), birth)
+        self.assertEqual(os.getpgid(owner_pid), owner_pid)
+        log_dir = Path((runtime / "session.state").read_text().splitlines()[4]).parent
+        os.killpg(owner_pid, signal.SIGKILL)
+        self.wait_for(lambda: self.process_birth(owner_pid) is None, launch)
+        self.stop.touch()
+        self.wait_for((log_dir / "ableton.result").is_file, launch)
+        self.assertFalse((log_dir / "bome.result").exists())
+        release.touch()
+        launch.communicate(timeout=7)
+        self.assertEqual(launch.returncode, 1)
+        self.assertIn("session_exit=1 cleanup_exit=0", self.session_log_text())
+        self.assertIn("Bome monitoring failed: its process owner exited without a result", self.event_text())
+        self.assertIn("--detailederror", self.event_text())
+        self.assertNotIn("notification:", self.event_text())
+        self.assertIn("session=stopped", self.run_command("status").stdout)
+
     def test_bome_status_falls_back_when_health_publication_fails(self):
         self.script(self.fake / "mv", '''
 [[ "${@: -1}" != */bome.exit ]] || exit 1
