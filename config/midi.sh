@@ -37,7 +37,7 @@ waydaw_maintain_launch_control_xl() {
   local config_file="${XDG_CONFIG_HOME:-$HOME/.config}/waydaw/launch-control-xl-reconnect"
   [[ -f "$config_file" && ! -L "$config_file" ]] || return 0
   if report="$(timeout --kill-after=1 2 python3 "$root/config/midi-routing.py" \
-      maintain-xl --apply --xl-state "$waydaw_xl_state" 9>&- 2>/dev/null)"; then
+      maintain-xl --apply --xl-state "$waydaw_xl_state" 9>&- 8>&- 2>/dev/null)"; then
     status="${report%%$'\n'*}"
     waydaw_xl_state="${report#*$'\n'}"
     if [[ "$status" != "$waydaw_xl_status" ]]; then
@@ -59,7 +59,7 @@ waydaw_maintain_midi_routes() {
   # change. Unavailable ports must leave Ableton open for audio and saving.
   status=waiting
   [[ "$waydaw_midi_input_verified" != 1 ]] || reconnect=(--reconnect)
-  if report="$(timeout --kill-after=1 2 python3 "$root/config/midi-routing.py" route --mode bome --apply "${reconnect[@]}" 9>&- 2>&1)"; then
+  if report="$(timeout --kill-after=1 2 python3 "$root/config/midi-routing.py" route --mode bome --apply "${reconnect[@]}" 9>&- 8>&- 2>&1)"; then
     status=ready
     waydaw_midi_input_verified=1
   fi

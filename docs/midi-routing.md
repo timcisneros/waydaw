@@ -90,7 +90,9 @@ to half a second and logs any that remain pending at exit. If the relay fails
 during a session, `waydaw status` reports `session=degraded` and
 `controller_relay=failed`. WayDAW logs the failure and sends one desktop
 notification while Live is open when `notify-send` is available. You can save
-and close Live normally. The launcher reports a failed session after Live exits.
+and close Live normally. The launcher records the failure and returns a nonzero
+exit code. KDE shows an error at close if the notification could not be sent
+or if Live or session cleanup failed.
 
 With WayDAW closed, build the relay using your distribution's ALSA
 development headers and enable it in your local configuration.

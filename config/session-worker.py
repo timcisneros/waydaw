@@ -46,14 +46,17 @@ def run(receipt, result, cancelled, parent, birth, *command):
     os.setsid()
     pid = os.getpid()
     own_birth = process(pid)[0]
-    publish(receipt, f"{pid}\n{own_birth}\nprocess-group-v1\n")
-    # FD 9 holds the session lock through receipt publication. If cleanup ran
-    # before publication, its permanent cancellation marker blocks any exec.
-    parent_state = process(int(parent))
-    if stopping or cancelled.exists() or not parent_state or parent_state[0] != int(birth):
-        receipt.unlink(missing_ok=True)
-        return 1
-    os.close(9)
+    try:
+        publish(receipt, f"{pid}\n{own_birth}\nprocess-group-v1\n")
+        # The locks cover receipt publication. An earlier cancellation marker
+        # blocks exec and the receipt is withdrawn before releasing them.
+        parent_state = process(int(parent))
+        if stopping or cancelled.exists() or not parent_state or parent_state[0] != int(birth):
+            receipt.unlink(missing_ok=True)
+            return 1
+    finally:
+        os.close(9)
+        os.closerange(8, 9)  # The cleanup lock is optional for older launchers.
     try:
         status = 143 if stopping else subprocess.Popen(command).wait()
         status = status if status >= 0 else 128 - status

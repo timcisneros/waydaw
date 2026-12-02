@@ -287,7 +287,8 @@ Without a supervisor, it waits up to five seconds for pending worker setup to
 release the same lock before recovering the copied prefix through its matching
 wineserver. A lock timeout preserves the recovery record. It terminates recorded launcher groups
 first, preventing a delayed wrapper from starting Wine after a successful Stop.
-It never kills by a process-name regex. Stop waits up to 45 seconds for cleanup.
+It never kills by a process-name regex. Stop waits up to 45 seconds for cleanup
+of the session it targeted.
 
 If a supervisor crashes or cleanup fails, `status` reports
 `session=recovery-required`. A new Start refuses to prepare or launch that

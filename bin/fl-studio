@@ -32,10 +32,10 @@ clear_session() {
   # before the ownership record was published.
   touch "$directory/cancelled" || return 1
   waydaw_stop_worker "$directory/fl-studio-worker.state" fl-studio || return 1
-  if ! timeout --kill-after=1 5 "$server" -w 9>&-; then
+  if ! timeout --kill-after=1 5 "$server" -w 9>&- 8>&-; then
     printf 'Stopping background Wine processes in %s\n' "$WINEPREFIX"
-    timeout --kill-after=1 5 "$server" -k 9>&- || true
-    timeout --kill-after=1 10 "$server" -w 9>&- || return 1
+    timeout --kill-after=1 5 "$server" -k 9>&- 8>&- || true
+    timeout --kill-after=1 10 "$server" -w 9>&- 8>&- || return 1
   fi
   rm -f -- "$directory/ready" "$directory/startup.js" "$receipt"
 }
@@ -66,7 +66,7 @@ if [[ "${1:-}" == stop ]]; then
     printf 'session_log=%s/session.log\n' "${session[5]}"
     completion="${session[5]}/cleanup.result"
     waydaw_request_session_stop "${session[0]}" "${session[1]}" "${session[5]}/cancelled"
-    flock -w 45 "$lock" true || fail 'FL Studio did not stop within 45 seconds.'
+    waydaw_wait_session_cleanup "${session[5]}" "$lock" || fail 'FL Studio did not stop within 45 seconds.'
     [[ -f "$completion" && "$(<"$completion")" == 0 ]] || fail 'FL Studio cleanup failed. Inspect the session log and retry Stop.'
   else
     exec 9>"$lock"
@@ -152,12 +152,14 @@ printf 'fl_studio_executable=%s\nfl_studio_prefix=%s\nwine_version=%s\n' "$execu
 
 mkdir -p -- "$log_root"
 log_dir="$(mktemp -d "$log_root/$(date +%Y%m%d-%H%M%S)-FL-XXXXXX")"
+waydaw_hold_cleanup_lock "$log_dir"
 printf 'session_log=%s/session.log\n' "$log_dir"
-exec > >(tee --output-error=warn-nopipe -a "$log_dir/session.log" 9>&-) 2>&1
+exec > >(tee --output-error=warn-nopipe -a "$log_dir/session.log" 9>&- 8>&-) 2>&1
 birth="$(waydaw_process_start "$$")"
 completion="$log_dir/cleanup.result"
 worker_state="$log_dir/fl-studio-worker.state"
 worker_result="$log_dir/fl-studio-worker.result"
+desktop_exit_reason=
 cleanup() {
   waydaw_protect_cleanup
   trap - EXIT
@@ -167,8 +169,9 @@ cleanup() {
     printf 'ERROR: FL Studio cleanup failed; run waydaw stop to retry.\n'
     cleanup_result=1
   fi
-  printf '%s\n' "$cleanup_result" > "$completion"
+  waydaw_record_cleanup "$log_dir" "$completion" "$cleanup_result" "$desktop_exit_reason"
   [[ "$result" != 0 ]] || result="$cleanup_result"
+  exec 9>&- 8>&-
   exit "$result"
 }
 trap 'cleanup "$?"' EXIT

@@ -10,17 +10,18 @@ command="${1:-start}"
 result=0
 "$ROOT_DIR/bin/waydaw" "$@" >"$log_file" 2>&1 || result=$?
 
-if [[ "$result" == 129 || "$result" == 130 || "$result" == 143 ]]; then
-  # An intentional Stop needs no error dialog after successful cleanup.
-  # Preserve error reporting when cancellation leaves recovery required.
-  if "$ROOT_DIR/bin/waydaw" status 2>/dev/null | grep -q '^session=stopped$'; then
-    exit "$result"
-  fi
-fi
 if [[ "$result" != 0 ]]; then
   # Cleanup writes directly to the session log so it survives a lost stdout
   # reader. Use this invocation's published path, never the newest log on disk.
   session_log="$(awk '/^session_log=/ {sub(/^session_log=/, ""); print; exit}' "$log_file")"
+  directory="${session_log%/*}"
+  if [[ ( "$command" == start || "$command" == fl-studio ) && "$session_log" == */session.log &&
+        -f "$directory/cleanup.result" && -f "$directory/desktop.result" &&
+        "$(cat -- "$directory/cleanup.result" 2>/dev/null)" == 0 ]]; then
+    case "$(cat -- "$directory/desktop.result" 2>/dev/null):$result" in
+      cancelled:129|cancelled:130|cancelled:143|reported-relay-failure:1) exit "$result" ;;
+    esac
+  fi
   details_log="$log_file"
   details="$(tail -n 40 "$log_file" || true)"
   diagnosis=

@@ -189,8 +189,8 @@ exit "${TEST_CLEANUP_FAIL:-0}"
                 self.releases.add(Path(env[key]))
         return process
 
-    def start_command(self, *args, env=None):
-        process = subprocess.Popen([str(self.root / "bin/waydaw"), *args],
+    def start_command(self, *args, env=None, executable="waydaw"):
+        process = subprocess.Popen([str(self.root / "bin" / executable), *args],
                                    env={**self.env, **(env or {})}, text=True,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.processes.append(process)
@@ -1805,7 +1805,8 @@ exec /usr/bin/python3 "$@"
         try:
             logs = Path(self.env["XDG_STATE_HOME"]) / "waydaw/logs"
             self.wait_for(lambda: bool(list(logs.glob("*/cancelled"))))
-            self.assertIsNone(stop.poll())  # Pending worker still holds the lock.
+            with self.assertRaises(subprocess.TimeoutExpired):
+                stop.communicate(timeout=.25)  # The pending worker still holds the locks.
         finally:
             release.touch()
         output = stop.communicate(timeout=6)[0]
@@ -1849,10 +1850,10 @@ exec /usr/bin/flock "$@"
         worker.write_text(worker.read_text().replace(
             "        stopping = True", "        stopping = True\n        Path(os.environ['TEST_SIGNALLED']).touch()"
         ).replace(
-            "    parent_state = process(int(parent))",
-            "    Path(os.environ['TEST_GATE']).touch()\n"
-            "    while not Path(os.environ['TEST_RELEASE']).exists(): time.sleep(0.02)\n"
-            "    parent_state = process(int(parent))"))
+            "        parent_state = process(int(parent))",
+            "        Path(os.environ['TEST_GATE']).touch()\n"
+            "        while not Path(os.environ['TEST_RELEASE']).exists(): time.sleep(0.02)\n"
+            "        parent_state = process(int(parent))"))
         process = self.launch(TEST_GATE=str(gate), TEST_RELEASE=str(release),
                               TEST_SIGNALLED=str(signalled), TEST_BRIDGE_EXISTING="1")
         self.wait_for(gate.exists, process)
@@ -1995,6 +1996,44 @@ exec /usr/bin/flock "$@"
                 launch.communicate(timeout=5)
                 self.assertEqual(launch.returncode, 143)
                 self.assertIn("session=stopped", self.run_command("status").stdout)
+
+    def test_stop_reads_original_cleanup_with_a_replacement_running(self):
+        _, fl_executable = self.make_fl_studio_fixture()
+        release = self.home / "release-stop"
+        self.env["TEST_STOP_RELEASE"] = str(release)
+        self.releases.add(release)
+        self.script(self.fake / "flock", '''
+if [[ "${TEST_DELAY_STOP_WAIT:-0}" == 1 && "$1" == -w && "$2" == 45 ]]; then
+    echo stop-waiting >> "$TEST_EVENTS"
+    while [[ ! -e "$TEST_STOP_RELEASE" ]]; do sleep .02; done
+    shift 2
+    exec /usr/bin/flock -w .25 "$@"
+fi
+exec /usr/bin/flock "$@"
+''')
+        for original, replacement, executable in (
+            ("start", "fl-studio", fl_executable.name),
+            ("fl-studio", "start", "Ableton Live 12 Suite.exe"),
+        ):
+            with self.subTest(original=original):
+                for marker in (self.events, self.stop, release):
+                    marker.unlink(missing_ok=True)
+                launch = self.start_command(original, env={"TEST_WINE_HOLD": "1"})
+                self.wait_for(lambda: "wine:" in self.event_text(), launch)
+                stop = self.start_command("stop", env={"TEST_DELAY_STOP_WAIT": "1"})
+                self.wait_for(lambda: "stop-waiting" in self.event_text())
+                launch.communicate(timeout=5)
+                self.assertEqual(launch.returncode, 143)
+                self.stop.unlink(missing_ok=True)
+                next_launch = self.start_command(replacement, env={"TEST_WINE_HOLD": "1"})
+                self.wait_for(lambda: f"{executable}:" in self.event_text(), next_launch)
+                release.touch()
+                message, _ = stop.communicate(timeout=5)
+                self.assertEqual(stop.returncode, 0, message)
+                self.assertIsNone(next_launch.poll())
+                stopped = self.run_command("stop")
+                self.assertEqual(stopped.returncode, 0, stopped.stdout)
+                next_launch.communicate(timeout=5)
 
     def test_stop_accepts_legacy_session_record_without_log_path(self):
         launcher = self.root / "bin/waydaw"
@@ -2490,18 +2529,62 @@ exit 17
         self.assertIn("--textbox", self.event_text())
         self.assertNotIn("--detailederror", self.event_text())
 
-    def test_desktop_frontend_reports_incomplete_cleanup_after_cancellation(self):
+    def test_desktop_frontend_uses_the_stopped_sessions_cleanup_result(self):
         self.script(self.fake / "kdialog", 'printf "dialog:%s\\n" "$*" >> "$TEST_EVENTS"')
-        self.script(self.root / "bin/waydaw", '''
-if [[ "$1" == status ]]; then printf 'session=%s\\n' "$TEST_SESSION_STATE"; exit 0; fi
-exit 143
+        for cleanup_exit in (0, 1):
+            with self.subTest(cleanup_exit=cleanup_exit):
+                self.events.unlink(missing_ok=True)
+                self.stop.unlink(missing_ok=True)
+                launch = self.start_command("start", executable="waydaw-desktop",
+                                            env={"TEST_WINE_HOLD": "1", "TEST_CLEANUP_FAIL": str(cleanup_exit)})
+                self.wait_for(lambda: "wine:" in self.event_text(), launch)
+                stopped = self.run_command("stop")
+                self.assertEqual(stopped.returncode, cleanup_exit, stopped.stdout)
+                launch.communicate(timeout=6)
+                self.assertEqual(launch.returncode, 143)
+                self.assertEqual("--detailederror" in self.event_text(), bool(cleanup_exit))
+
+    def test_desktop_frontend_reports_an_unexpected_application_sigterm(self):
+        self.make_fl_studio_fixture()
+        self.script(self.fake / "kdialog", 'printf "dialog:%s\\n" "$*" >> "$TEST_EVENTS"')
+        self.script(self.runner / "wine", 'kill -TERM "$$"')
+        for app in ("start", "fl-studio"):
+            with self.subTest(app=app):
+                self.events.unlink(missing_ok=True)
+                result = self.run_command(app, executable="waydaw-desktop")
+                self.assertEqual(result.returncode, 143, result.stdout)
+                self.assertIn("--detailederror", self.event_text())
+                self.assertIn("session=stopped", self.run_command("status").stdout)
+
+    def test_desktop_frontend_avoids_repeating_a_delivered_relay_notification(self):
+        self.enable_controller_relay("")
+        gate = self.home / "relay-exit"
+        self.env["TEST_RELAY_EXIT"] = str(gate)
+        relay = self.root / ".local-tools/waydaw-midi/relay"
+        self.script(relay, '''
+echo controller_relay=ready
+while [[ ! -e "$TEST_RELAY_EXIT" ]]; do sleep .03; done
+exit 23
 ''')
-        result = self.run_command("start", executable="waydaw-desktop", env={"TEST_SESSION_STATE": "stopped"})
-        self.assertEqual(result.returncode, 143, result.stdout)
-        self.assertNotIn("--detailederror", self.event_text())
-        result = self.run_command("start", executable="waydaw-desktop", env={"TEST_SESSION_STATE": "recovery-required"})
-        self.assertEqual(result.returncode, 143, result.stdout)
-        self.assertIn("--detailederror", self.event_text())
+        self.script(self.fake / "notify-send",
+                    'printf "notification:%s\\n" "$*" >> "$TEST_EVENTS"; exit "$TEST_NOTIFY_RESULT"')
+        self.script(self.fake / "kdialog", 'printf "dialog:%s\\n" "$*" >> "$TEST_EVENTS"')
+        for notify_exit, live_exit, cleanup_exit in ((0, 0, 0), (1, 0, 0), (0, 17, 0), (0, 0, 1)):
+            with self.subTest(notify=notify_exit, live=live_exit, cleanup=cleanup_exit):
+                for marker in (self.events, self.stop, gate):
+                    marker.unlink(missing_ok=True)
+                launch = self.start_command("start", executable="waydaw-desktop", env={
+                    "TEST_WINE_HOLD": "1", "TEST_WINE_FINAL_EXIT": str(live_exit),
+                    "TEST_NOTIFY_RESULT": str(notify_exit), "TEST_CLEANUP_FAIL": str(cleanup_exit),
+                })
+                self.wait_for(lambda: "wine:" in self.event_text(), launch)
+                gate.touch()
+                self.wait_for(lambda: "notification:" in self.event_text(), launch)
+                self.stop.touch()
+                launch.communicate(timeout=6)
+                self.assertEqual(launch.returncode, live_exit or 1)
+                self.assertEqual(self.event_text().count("notification:"), 1)
+                self.assertEqual("--detailederror" in self.event_text(), bool(notify_exit or live_exit or cleanup_exit))
 
     def test_compatibility_entry_points_use_the_supervisor(self):
         for executable, marker in (("session", "with_bome=1"), ("ableton-wayland", "with_bome=0")):

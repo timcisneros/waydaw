@@ -226,14 +226,17 @@ case "$command" in
       require_recorded_scope
       legacy_completion="$runtime_dir/session-${session[0]}-${session[1]}.result"
       completion_file="$legacy_completion"
+      session_directory=
       cancelled=
       if [[ -n "${session[4]:-}" ]]; then
         printf 'session_log=%s\n' "${session[4]}"
-        completion_file="${session[4]%/*}/cleanup.result"
-        cancelled="${session[4]%/*}/cancelled"
+        session_directory="${session[4]%/*}"
+        completion_file="$session_directory/cleanup.result"
+        cancelled="$session_directory/cancelled"
       fi
       waydaw_request_session_stop "${session[0]}" "${session[1]}" "$cancelled"
-      flock -w 45 "$lock_file" true || fail 'Session did not stop within 45 seconds; inspect its log.'
+      waydaw_wait_session_cleanup "$session_directory" "$lock_file" ||
+        fail 'Session did not stop within 45 seconds; inspect its log.'
       [[ -f "$completion_file" ]] || completion_file="$legacy_completion"
       [[ -f "$completion_file" ]] || fail 'Supervisor stopped without a cleanup result; inspect the session log.'
       [[ "$(cat "$completion_file")" == 0 ]] || fail 'Session cleanup failed; inspect the session log and retry Stop.'
@@ -282,13 +285,15 @@ preflight "$@"
 log_root="${XDG_STATE_HOME:-$HOME/.local/state}/waydaw/logs"
 mkdir -p "$log_root"
 log_dir="$(mktemp -d "$log_root/$(date +%Y%m%d-%H%M%S)-XXXXXX")"
+waydaw_hold_cleanup_lock "$log_dir"
 printf 'session_log=%s/session.log\n' "$log_dir"
-exec > >(tee --output-error=warn-nopipe -a "$log_dir/session.log" 9>&-) 2>&1
+exec > >(tee --output-error=warn-nopipe -a "$log_dir/session.log" 9>&- 8>&-) 2>&1
 birth_time="$(waydaw_process_start "$$")"
 completion_file="$log_dir/cleanup.result"
 cancelled="$log_dir/cancelled"
 worker_pids=()
 recording_setup_pid=
+desktop_exit_reason=
 cleanup() {
   waydaw_protect_cleanup
   trap - EXIT
@@ -310,16 +315,17 @@ cleanup() {
   for pid in "${worker_pids[@]}"; do
     if ! waydaw_process_start "$pid" >/dev/null; then wait "$pid" || true; fi
   done
-  "$ROOT_DIR/bin/ableton-proton-cleanup" 9>&- || cleanup_result=$?
+  "$ROOT_DIR/bin/ableton-proton-cleanup" 9>&- 8>&- || cleanup_result=$?
   if has_recording_settings; then recording_settings restore || cleanup_result=1; fi
   if [[ "$cleanup_result" == 0 ]]; then
     rm -f "$state_file"
   else
     printf 'ERROR: session recovery required; run waydaw stop before restarting.\n' >&2
   fi
-  printf '%s\n' "$cleanup_result" > "$completion_file"
+  waydaw_record_cleanup "$log_dir" "$completion_file" "$cleanup_result" "$desktop_exit_reason"
   printf 'session_exit=%s cleanup_exit=%s\n' "$result" "$cleanup_result"
   [[ "$result" != 0 ]] || result="$cleanup_result"
+  exec 9>&- 8>&-
   exit "$result"
 }
 trap 'cleanup "$?"' EXIT
@@ -361,11 +367,10 @@ service_session() {
 }
 
 notify_runtime_failure() {
-  if command -v notify-send >/dev/null; then
-    # A notification client must not retain the lock or block Stop.
-    timeout --kill-after=1 3 notify-send --app-name=WayDAW --urgency=critical \
-      "$1" "$2" 9>&- </dev/null >/dev/null 2>&1 || true
-  fi
+  command -v notify-send >/dev/null || return 1
+  # A notification client must not retain the locks or block Stop.
+  timeout --kill-after=1 3 notify-send --app-name=WayDAW --urgency=critical \
+    "$1" "$2" 9>&- 8>&- </dev/null >/dev/null 2>&1
 }
 
 check_bome_runtime() {
@@ -396,7 +401,7 @@ check_bome_runtime() {
     return 0
   fi
   printf 'ERROR: %s See %s/logs/bome.log\n' "$message" "$ROOT_DIR" >&2 || true
-  notify_runtime_failure 'WayDAW: Bome stopped' "$message"
+  notify_runtime_failure 'WayDAW: Bome stopped' "$message" || true
   return 0
 }
 
@@ -421,7 +426,9 @@ check_controller_relay_runtime() {
     title='WayDAW: MIDI controller relay stopped'
   fi
   printf 'ERROR: %s\n' "$message" >&2 || true
-  [[ -z "$title" ]] || notify_runtime_failure "$title" "$message"
+  if [[ -n "$title" ]] && notify_runtime_failure "$title" "$message"; then
+    controller_relay_notified=1
+  fi
   return 0
 }
 
@@ -451,7 +458,7 @@ if [[ -e "$recording_profile" || -L "$recording_profile" ]]; then
     if command -v notify-send >/dev/null; then
       timeout --kill-after=1 3 notify-send --app-name=WayDAW 'WayDAW: Stock audio profile' \
         "$reason. Restart WayDAW when the qualified output is idle to use the guarded recording profile." \
-        9>&- </dev/null >/dev/null 2>&1 || true
+        9>&- 8>&- </dev/null >/dev/null 2>&1 || true
     fi
   fi
 else
@@ -481,6 +488,7 @@ fi
 bome_runtime_exit=""
 bome_owner_check=$SECONDS
 controller_relay_runtime_failed=0
+controller_relay_notified=0
 controller_relay_check=$SECONDS
 printf 'Starting guarded Ableton session; close Ableton normally to save your work.\n'
 if [[ "$recording_enabled" == 1 ]]; then
@@ -507,5 +515,8 @@ if [[ -n "$bome_runtime_exit" && "$bome_runtime_exit" != 0 ]]; then
 fi
 if [[ "$controller_relay_runtime_failed" == 1 && "$result" == 0 ]]; then
   result=1
+  if [[ "$controller_relay_notified" == 1 ]]; then
+    desktop_exit_reason=reported-relay-failure
+  fi
 fi
 exit "$result"

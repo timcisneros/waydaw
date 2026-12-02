@@ -30,6 +30,12 @@ waydaw_protect_cleanup() {
 
 waydaw_exit_on_signal() {
   waydaw_protect_cleanup
+  case "$1" in
+    129|130|143)
+      # The supervising launcher reads this while recording cleanup.
+      # shellcheck disable=SC2034
+      desktop_exit_reason=cancelled ;;
+  esac
   exit "$1"
 }
 
@@ -37,6 +43,29 @@ waydaw_request_session_stop() {
   local pid="$1" birth="$2" cancelled="$3"
   [[ -n "$cancelled" && -e "$cancelled" ]] ||
     python3 "$ROOT_DIR/config/session-worker.py" terminate "$pid" "$birth"
+}
+
+waydaw_hold_cleanup_lock() {
+  # FD 8 follows the shared session lock (FD 9) through worker handoff.
+  exec 8>"$1/cleanup.lock"
+  flock -n 8
+}
+
+waydaw_wait_session_cleanup() {
+  local directory="$1" lock="$2"
+  # An older supervisor may only have the shared lock.
+  if [[ -n "$directory" && -f "$directory/cleanup.lock" ]]; then
+    lock="$directory/cleanup.lock"
+  fi
+  flock -w 45 "$lock" true
+}
+
+waydaw_record_cleanup() {
+  local directory="$1" result_file="$2" status="$3" desktop_reason="$4"
+  printf '%s\n' "$status" > "$result_file" || return 1
+  if [[ "$status" == 0 && -n "$desktop_reason" ]]; then
+    printf '%s\n' "$desktop_reason" > "$directory/desktop.result" || true
+  fi
 }
 
 waydaw_worker_running() {
