@@ -147,3 +147,38 @@ waydaw_prepare_proton_prefix() {
       "$preferences/Preferences.cfg" "${WAYDAW_ABLETON_MAX_WINDOW_HEIGHT:-1026}" || return 1
   fi
 }
+
+# Mount only the cached Unix client for Live at the qualified runner path.
+# Bome and cleanup use the original client outside this namespace.
+# These outputs are read by bin/ableton.
+# shellcheck disable=SC2034
+waydaw_select_startup_volume_cache() {
+  launch_wine=wine
+  startup_volume_mount=()
+  startup_volume_cache=no
+  [[ "${WAYDAW_ABLETON_RUNNER:-}" == proton-exp ]] || return 0
+  local marker="${XDG_CONFIG_HOME:-$HOME/.config}/waydaw/ableton-volume-cache.sha256"
+  [[ -f "$marker" ]] || return 0
+  local runner="$ROOT_DIR/.local-runners/kron4ek-proton-exp-11.0"
+  local module=lib/wine/x86_64-unix/ntdll.so
+  local original="$runner/$module"
+  local candidate="$runner-volume-cache/$module"
+  local helper="$ROOT_DIR/config/ableton-volume-cache-launch.py"
+  local expected bubblewrap
+  expected="$(cat -- "$marker")" || return 0
+  if [[ "$expected" =~ ^[a-f0-9]{64}$ && -f "$candidate" && ! -L "$candidate" && -r "$helper" ]] &&
+      printf '%s  %s\n' "$WAYDAW_PROTON_EXP_NTDLL_SHA256" "$original" \
+        "$WAYDAW_PROTON_EXP_WINESERVER_SHA256" "$runner/bin/wineserver" "$expected" "$candidate" |
+        sha256sum --check --status 2>/dev/null &&
+      bubblewrap="$(command -v bwrap)" && [[ -x "$bubblewrap" ]] && command -v python3 >/dev/null; then
+    local mount=("$bubblewrap" --bind / / --dev-bind /dev /dev --ro-bind "$candidate" "$original" --)
+    if [[ "${WAYDAW_ABLETON_DRY_RUN:-0}" == 1 ]] ||
+        "${mount[@]}" /usr/bin/true >/dev/null 2>&1; then
+      launch_wine="$runner/bin/wine"
+      startup_volume_mount=(python3 -B "$helper" "$WINEPREFIX" "${mount[@]}")
+      startup_volume_cache=yes
+      return 0
+    fi
+  fi
+  printf 'WARN: startup volume cache unavailable. Using the validated Wine runner.\n' >&2
+}

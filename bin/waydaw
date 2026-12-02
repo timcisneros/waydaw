@@ -181,6 +181,13 @@ case "$command" in
         else
           printf 'recording_profile=unverified\n'
         fi
+      elif [[ -n "${session[4]:-}" && -f "${session[4]%/*}/recording-profile.status" ]]; then
+        recording_state="$(cat -- "${session[4]%/*}/recording-profile.status")"
+        if [[ "$recording_state" == recording_profile=active* ]]; then
+          printf 'recording_profile=unverified\n'
+        else
+          printf '%s\n' "$recording_state"
+        fi
       fi
       if [[ -n "$bome_exit" ]]; then
         if [[ "$bome_exit" == 0 ]]; then printf 'bome=stopped\n'; else printf 'bome=failed\n'; fi
@@ -323,14 +330,18 @@ launch_worker() {
 wait_worker_result() {
   local name="$1" pid="$2"
   while [[ ! -f "$log_dir/$name.result" ]]; do
-    check_bome_runtime
-    [[ ! -f "$ableton_file" ]] || waydaw_maintain_midi_routes "$ROOT_DIR" "$midi_mode" "$with_bome" "$controller_relay_enabled"
-    check_authorization_requests
+    service_session
     kill -0 "$pid" 2>/dev/null || fail "$name process owner exited unexpectedly."
     sleep 0.05
   done
   check_bome_runtime
   return "$(cat "$log_dir/$name.result")"
+}
+
+service_session() {
+  check_bome_runtime
+  [[ ! -f "$ableton_file" ]] || waydaw_maintain_midi_routes "$ROOT_DIR" "$midi_mode" "$with_bome" "$controller_relay_enabled"
+  check_authorization_requests
 }
 
 check_bome_runtime() {
@@ -390,8 +401,16 @@ if [[ -e "$recording_profile" || -L "$recording_profile" ]]; then
   elif [[ "$?" != 3 ]]; then
     fail 'Could not acquire the guarded recording profile.'
   else
-    printf 'recording_profile=stock\n'
+    reason="$(sed -n 's/^recording_profile_reason=//p' "$log_dir/recording-profile.status")"
+    if command -v notify-send >/dev/null; then
+      timeout --kill-after=1 3 notify-send --app-name=WayDAW 'WayDAW: Stock audio profile' \
+        "$reason. Restart WayDAW when the qualified output is idle to use the guarded recording profile." \
+        9>&- </dev/null >/dev/null 2>&1 || true
+    fi
   fi
+else
+  printf 'recording_profile=stock\nrecording_profile_reason=No local recording profile is enabled\n' \
+    > "$log_dir/recording-profile.status"
 fi
 if command -v a2jmidid >/dev/null && ! pgrep -x a2jmidid >/dev/null; then
   launch_worker bridge pw-jack a2jmidid -e >"$log_dir/midi-bridge.log" 2>&1
@@ -420,7 +439,13 @@ if [[ "$recording_enabled" == 1 ]]; then
   launch_worker ableton env PIPEWIRE_LATENCY=1024/48000 pw-jack "$ROOT_DIR/bin/ableton" "$@"
   recording_settings activate &
   recording_setup_pid=$!
-  wait "$recording_setup_pid" || fail 'Could not verify the guarded recording profile during startup.'
+  while kill -0 "$recording_setup_pid" 2>/dev/null; do
+    service_session
+    sleep 0.05
+  done
+  if ! wait "$recording_setup_pid"; then
+    fail 'Guarded audio startup failed. See the preceding diagnosis and the Live log.'
+  fi
   recording_setup_pid=
 else
   launch_worker ableton pw-jack "$ROOT_DIR/bin/ableton" "$@"

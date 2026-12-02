@@ -527,6 +527,65 @@ while not Path(os.environ["TEST_STOP"]).exists():
         self.assertEqual(self.snapshot(), before)
         self.assertFalse(self.events.exists())
 
+    def test_startup_volume_cache_requires_opt_in_and_matching_runtime(self):
+        base = self.runner.parent
+        library = Path("lib/wine/x86_64-unix/ntdll.so")
+        (base / library).parent.mkdir(parents=True)
+        (base / library).write_bytes(b"fixture original library")
+        self.script(self.fake / "bwrap", '''
+[[ "${TEST_BWRAP_PREFLIGHT:-0}" == 1 ]] || { touch "$TEST_EVENTS"; exit 91; }
+[[ "${@: -1}" != /usr/bin/true ]] || exit 0
+[[ "${TEST_BWRAP_WINE:-0}" == 1 ]] || exit 91
+while [[ "$1" != -- ]]; do shift; done
+shift
+exec "$@"
+''')
+        manifest = self.root / "config/validated-runtime.sh"
+        with manifest.open("a") as output:
+            digest = hashlib.sha256((base / library).read_bytes()).hexdigest()
+            server_digest = hashlib.sha256((self.runner / "wineserver").read_bytes()).hexdigest()
+            output.write(f"\nWAYDAW_PROTON_EXP_NTDLL_SHA256={digest}\n")
+            output.write(f"WAYDAW_PROTON_EXP_WINESERVER_SHA256={server_digest}\n")
+        candidate = base.with_name(f"{base.name}-volume-cache")
+        (candidate / library).parent.mkdir(parents=True)
+        (candidate / library).write_bytes(b"fixture cached library")
+        marker = Path(self.env["XDG_CONFIG_HOME"]) / "waydaw/ableton-volume-cache.sha256"
+        marker.parent.mkdir(parents=True)
+
+        def configuration(enabled):
+            result = self.run_command("start", "--print-launch-config")
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertEqual("WAYDAW_TEST_VOLUME_CACHE=on" in result.stdout, enabled, result.stdout)
+            self.assertEqual(" --ro-bind " in result.stdout, enabled, result.stdout)
+            self.assertEqual(" --dev-bind /dev /dev " in result.stdout, enabled, result.stdout)
+            self.assertNotIn("kron4ek-proton-exp-11.0-volume-cache/bin/wine", result.stdout)
+
+        configuration(False)
+        marker.write_text(hashlib.sha256((candidate / library).read_bytes()).hexdigest() + "\n")
+        configuration(True)
+        (candidate / library).write_bytes(b"foreign cached library")
+        configuration(False)
+        (candidate / library).write_bytes(b"fixture cached library")
+        (base / library).write_bytes(b"updated original library")
+        configuration(False)
+        self.assertFalse(self.events.exists())
+        (base / library).write_bytes(b"fixture original library")
+        result = self.run_command("start")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("startup volume cache unavailable", self.session_log_text())
+        self.assertIn(f"wine:{self.prefix}:", self.event_text())
+        self.events.unlink()
+        result = self.run_command("start", env={"TEST_BWRAP_PREFLIGHT": "1"})
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("startup volume cache unavailable before Wine start", result.stdout)
+        self.assertEqual(self.event_text().count(f"wine:{self.prefix}:"), 1)
+        self.events.unlink()
+        result = self.run_command("start", env={"TEST_BWRAP_PREFLIGHT": "1", "TEST_BWRAP_WINE": "1",
+                                               "TEST_WINE_EXIT": "91"})
+        self.assertEqual(result.returncode, 91, result.stdout)
+        self.assertNotIn("startup volume cache unavailable before Wine start", result.stdout)
+        self.assertEqual(self.event_text().count(f"wine:{self.prefix}:"), 1)
+
     def test_preflight_does_not_repair_drift_or_start_wine(self):
         (self.prefix / "drive_c/windows/system32/d3d11.dll").write_bytes(b"drifted")
         before = self.snapshot()
@@ -678,6 +737,7 @@ exec "$@"
         profile = Path(self.env["XDG_CONFIG_HOME"]) / "waydaw/recording-profile.json"
         profile.parent.mkdir(parents=True)
         profile.write_text("{}")
+        self.script(self.fake / "kdialog", 'printf "dialog:%s\\n" "$*" >> "$TEST_EVENTS"')
         (self.root / "config/recording_profile.py").write_text('''
 import os
 from pathlib import Path
@@ -689,16 +749,18 @@ receipt = Path(runtime) / "recording-lease.json"
 if action == "acquire":
     receipt.touch()
 elif action == "activate":
+    print("ERROR: recording profile: WineASIO could not open the audio output", flush=True)
     sys.exit(1)
 elif action == "restore":
     receipt.unlink()
 ''')
-        result = self.run_command("start")
+        result = self.run_command("start", executable="waydaw-desktop")
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertEqual([line for line in self.event_text().splitlines() if line.startswith("recording:")],
                          ["recording:acquire", "recording:activate", "recording:demote", "recording:restore"])
         recovered = self.run_command("status")
         self.assertIn("session=stopped", recovered.stdout)
+        self.assertIn("--detailederror WineASIO could not open the audio output", self.event_text())
 
     def test_local_pipewire_configuration_reaches_the_child(self):
         self.env.pop("PIPEWIRE_CONFIG_DIR", None)

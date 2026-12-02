@@ -264,7 +264,10 @@ print_launch_config() {
   if [[ -n "${launch_winedlloverrides:-}" ]]; then
     printf ' WINEDLLOVERRIDES=%q' "$launch_winedlloverrides"
   fi
-  printf ' wine %q' "$ableton_exe"
+  if [[ "$startup_volume_cache" == yes ]]; then
+    printf ' WAYDAW_TEST_VOLUME_CACHE=on'
+  fi
+  printf ' %q' "${startup_volume_mount[@]}" "$launch_wine" "$ableton_exe"
   if [[ "$#" -gt 0 ]]; then
     printf ' %q' "$@"
   fi
@@ -278,29 +281,26 @@ print_launch_config() {
 }
 
 print_dry_run() {
-  local wine_binary launch_command unset_display
-  wine_binary="$(command -v wine)"
+  local wine_binary launch_command command_args unset_display
+  wine_binary="$(command -v -- "$launch_wine")"
   if [[ "$window_driver" == wayland ]]; then
     unset_display='-u DISPLAY'
   else
     unset_display='-u WAYLAND_DISPLAY'
   fi
   if [[ -n "${launch_winedlloverrides:-}" ]]; then
-    printf -v launch_command 'env %s WINEPREFIX=%q WINEDLLOVERRIDES=%q wine %q' \
-      "$unset_display" "$WINEPREFIX" "$launch_winedlloverrides" "$ableton_exe"
+    printf -v launch_command 'env %s WINEPREFIX=%q WINEDLLOVERRIDES=%q' \
+      "$unset_display" "$WINEPREFIX" "$launch_winedlloverrides"
   elif [[ "$diagnostic_no_registry" == 1 ]]; then
-    printf -v launch_command 'env %s -u WINEDLLOVERRIDES WINEPREFIX=%q wine %q' \
-      "$unset_display" "$WINEPREFIX" "$ableton_exe"
+    printf -v launch_command 'env %s -u WINEDLLOVERRIDES WINEPREFIX=%q' "$unset_display" "$WINEPREFIX"
   else
-    printf -v launch_command 'env %s WINEPREFIX=%q wine %q' \
-      "$unset_display" "$WINEPREFIX" "$ableton_exe"
+    printf -v launch_command 'env %s WINEPREFIX=%q' "$unset_display" "$WINEPREFIX"
   fi
-  if [[ "$#" -gt 0 ]]; then
-    local arg
-    for arg in "$@"; do
-      printf -v launch_command '%s %q' "$launch_command" "$arg"
-    done
+  if [[ "$startup_volume_cache" == yes ]]; then
+    launch_command+=' WAYDAW_TEST_VOLUME_CACHE=on'
   fi
+  printf -v command_args ' %q' "${startup_volume_mount[@]}" "$launch_wine" "$ableton_exe" "$@"
+  launch_command+="$command_args"
 
   printf 'wine_binary=%s\n' "$wine_binary"
   printf 'wineprefix=%s\n' "$WINEPREFIX"
@@ -362,6 +362,7 @@ if ! configure_ableton_graphics; then
   exit 1
 fi
 compose_launch_overrides
+waydaw_select_startup_volume_cache
 if [[ "$diagnostic_no_registry" == 1 || "$window_driver" == wayland ]]; then
   registry_mutation_enabled=no
   virtual_desktop_mutation_enabled=no
@@ -459,7 +460,10 @@ if [[ -n "${launch_winedlloverrides:-}" ]]; then
 fi
 # Wait for Wine itself. Background Windows helpers can retain stdout after
 # Live exits; a foreground tee pipeline would hide that exit from supervision.
-"${launch_env[@]}" wine "$ableton_exe" "$@" > >(tee -a "$LOG_FILE") 2>&1
+if [[ "$startup_volume_cache" == yes ]]; then
+  launch_env+=(WAYDAW_TEST_VOLUME_CACHE=on)
+fi
+"${launch_env[@]}" "${startup_volume_mount[@]}" "$launch_wine" "$ableton_exe" "$@" > >(tee -a "$LOG_FILE") 2>&1
 wine_status=$?
 set -e
 

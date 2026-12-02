@@ -1,0 +1,234 @@
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -26,6 +26,10 @@
+
+ #include "config.h"
+
++#ifdef HAVE_SYS_INOTIFY_H
++# include <sys/inotify.h>
++#endif
++
+ #include <assert.h>
+ #include <sys/types.h>
+ #include <dirent.h>
+@@ -2436,6 +2440,211 @@
+ }
+
+
++#ifdef HAVE_SYS_INOTIFY_H
++/* Test-only opt-in. A direct C: mapping supplies volume metadata for the
++ * packaged assets. Keep the native path when its identity cannot be proved. */
++static struct
++{
++    int fd;
++    BOOL initialized, valid, gate_open;
++    unsigned int hits;
++    char cdir[PATH_MAX];
++    char scope[PATH_MAX];
++    struct stat root;
++    ULONGLONG data[64];
++} startup_volume = { .fd = -1 };
++
++static BOOL startup_volume_unchanged(void)
++{
++    char event[4096];
++    struct stat root;
++    ssize_t count = read( startup_volume.fd, event, sizeof(event) );
++    return count == -1 && errno == EAGAIN && !stat( startup_volume.cdir, &root )
++           && root.st_dev == startup_volume.root.st_dev && root.st_ino == startup_volume.root.st_ino;
++}
++
++static void startup_volume_discard(void)
++{
++    if (startup_volume.fd != -1) close( startup_volume.fd );
++    startup_volume.fd = -1;
++    startup_volume.valid = FALSE;
++}
++
++static BOOL startup_volume_path( HANDLE handle, int fd )
++{
++    static const char deleted[] = " (deleted)";
++    struct stat st;
++    char path[PATH_MAX], dos[PATH_MAX], proc[48], *native;
++    size_t prefix = strlen( startup_volume.scope );
++    ssize_t length;
++    BOOL match;
++    int n;
++
++    snprintf( proc, sizeof(proc), "/proc/self/fd/%d", fd );
++    length = readlink( proc, path, sizeof(path) );
++    if (length < 0 || (size_t)length <= prefix || (size_t)length == sizeof(path) ||
++        memcmp( path, startup_volume.scope, prefix ) || fstat( fd, &st ) ||
++        !(S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) ||
++        (startup_volume.initialized && st.st_dev != startup_volume.root.st_dev) ||
++        ((size_t)length >= sizeof(deleted) - 1 &&
++         !memcmp(path + length - sizeof(deleted) + 1, deleted, sizeof(deleted) - 1)))
++        return FALSE;
++
++    /* Use the same name Wine would use to identify the volume. A renamed or
++     * unlinked handle falls through to Wine's own path/device fallback. */
++    path[length] = 0;
++    if (server_get_unix_name(handle, &native)) return FALSE;
++    match = !strcmp(native, path);
++    if (!match)
++    {
++        n = snprintf(dos, sizeof(dos), "%s/dosdevices/c:%s", config_dir,
++                     path + strlen(startup_volume.cdir));
++        if (n >= 0 && (size_t)n < sizeof(dos)) match = !strcmp(native, dos);
++    }
++    free(native);
++    return match;
++}
++
++static BOOL startup_volume_watch(void)
++{
++#define CACHE_REJECT(msg) do { fprintf(stderr, "waydaw-volume-cache skipped " msg "\n"); return FALSE; } while (0)
++    const uint32_t mask = IN_CREATE | IN_DELETE | IN_ATTRIB | IN_CLOSE_WRITE |
++                          IN_MOVED_FROM | IN_MOVED_TO | IN_MOVE_SELF | IN_DELETE_SELF | IN_UNMOUNT;
++    char dos[PATH_MAX], link[PATH_MAX], serial[PATH_MAX];
++    struct stat mapped, metadata, root;
++    int len, dos_len;
++
++    len = snprintf( dos, sizeof(dos), "%s/dosdevices", config_dir );
++    if (len < 0 || len + 5 >= sizeof(dos)) CACHE_REJECT("path length");
++    if ((startup_volume.fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC)) == -1 ||
++        inotify_add_watch(startup_volume.fd, dos, mask | IN_ONLYDIR) == -1 ||
++        inotify_add_watch(startup_volume.fd, startup_volume.cdir, mask | IN_ONLYDIR) == -1 ||
++        stat( startup_volume.cdir, &startup_volume.root )) CACHE_REJECT("watch setup");
++
++    dos_len = len;
++    memcpy( link, dos, dos_len );
++    memcpy( link + dos_len, "/c:", 4 );
++    if (stat(link, &mapped) || mapped.st_dev != startup_volume.root.st_dev ||
++        mapped.st_ino != startup_volume.root.st_ino) CACHE_REJECT("drive path");
++    memcpy( link + dos_len, "/c::", 5 );
++    if (!lstat(link, &metadata) || errno != ENOENT) CACHE_REJECT("raw drive");
++    len = snprintf( serial, sizeof(serial), "%s/.windows-serial", startup_volume.cdir );
++    if (len < 0 || len >= sizeof(serial) || !lstat(serial, &metadata) || errno != ENOENT) CACHE_REJECT("volume metadata");
++    len = snprintf( serial, sizeof(serial), "%s/.windows-label", startup_volume.cdir );
++    if (len < 0 || len >= sizeof(serial) || !lstat(serial, &metadata) || errno != ENOENT) CACHE_REJECT("volume metadata");
++    memcpy(link + dos_len, "/z:", 4);
++    if (stat(link, &mapped) || stat("/", &root) ||
++        mapped.st_dev != root.st_dev || mapped.st_ino != root.st_ino) CACHE_REJECT("Z drive path");
++    for (int letter = 'a'; letter <= 'z'; ++letter)
++    {
++        if (letter == 'c' || letter == 'z') continue;
++        link[dos_len + 1] = letter;
++        if (!lstat(link, &metadata) || errno != ENOENT) CACHE_REJECT("extra drive");
++    }
++    if (!startup_volume_unchanged()) CACHE_REJECT("changed during setup");
++#undef CACHE_REJECT
++    return TRUE;
++}
++
++static NTSTATUS startup_volume_info( HANDLE handle, int fd, struct mountmgr_unix_drive *drive, ULONG size )
++{
++    static BOOL logged;
++    const char *mode = getenv("WAYDAW_TEST_VOLUME_CACHE");
++    BOOL audit = mode && !strcmp(mode, "audit");
++    NTSTATUS status;
++    struct mountmgr_unix_drive *saved = (struct mountmgr_unix_drive *)startup_volume.data;
++
++    /* This cache is used only by the initial Linux thread. Other Wine threads
++     * and all unconfigured processes use the native volume lookup. */
++    if (!mode || (!audit && strcmp(mode, "on")) || size != sizeof(startup_volume.data) ||
++        syscall(SYS_gettid) != getpid()) return get_mountmgr_fs_info(handle, fd, drive, size);
++
++    if (!startup_volume.gate_open)
++    {
++        const char *gate = getenv("WAYDAW_STARTUP_VOLUME_GATE");
++        struct stat stamp;
++        if (!gate || lstat(gate, &stamp) || !S_ISREG(stamp.st_mode) || stamp.st_uid != getuid())
++            return get_mountmgr_fs_info(handle, fd, drive, size);
++        startup_volume.gate_open = TRUE;
++    }
++
++    if (!logged)
++    {
++        fprintf(stderr, "waydaw-volume-cache evaluating %s\n", mode);
++        logged = TRUE;
++    }
++    if (!startup_volume.scope[0])
++    {
++        int len = snprintf(startup_volume.cdir, sizeof(startup_volume.cdir), "%s/drive_c", config_dir);
++        if (len < 0 || len >= sizeof(startup_volume.cdir) ||
++            (len = snprintf(startup_volume.scope, sizeof(startup_volume.scope),
++                            "%s/ProgramData/Ableton/Live 12 Suite/Resources/MIDI Remote Scripts/", startup_volume.cdir)) < 0 ||
++            len >= sizeof(startup_volume.scope))
++        {
++            startup_volume.scope[0] = 0;
++            return get_mountmgr_fs_info(handle, fd, drive, size);
++        }
++    }
++    if (!startup_volume_path(handle, fd)) return get_mountmgr_fs_info(handle, fd, drive, size);
++
++    if (!startup_volume.initialized)
++    {
++        startup_volume.initialized = TRUE;
++        if (!startup_volume_watch())
++        {
++            startup_volume_discard();
++            return get_mountmgr_fs_info(handle, fd, drive, size);
++        }
++        memset(drive, 0, size);
++        status = get_mountmgr_fs_info(handle, fd, drive, size);
++        if (!status && drive->letter == 'c' && drive->type == DRIVE_FIXED &&
++            drive->label_offset >= sizeof(*drive) && drive->label_offset <= size - sizeof(WCHAR) &&
++            !*(const WCHAR *)((const char *)drive + drive->label_offset) && startup_volume_unchanged())
++        {
++            struct timespec at;
++            memcpy(saved, drive, size);
++            startup_volume.valid = TRUE;
++            if (!clock_gettime( CLOCK_REALTIME, &at ))
++                fprintf(stderr, "waydaw-volume-cache ready %s at %lld.%09ld\n",
++                        mode, (long long)at.tv_sec, at.tv_nsec);
++        }
++        else
++        {
++            fprintf(stderr, "waydaw-volume-cache unexpected drive status=%08x letter=%u type=%u label_offset=%u serial_nonzero=%d\n",
++                    status, drive->letter, drive->type, drive->label_offset, !!drive->serial);
++            startup_volume_discard();
++        }
++        return status;
++    }
++    if (!startup_volume.valid) return get_mountmgr_fs_info(handle, fd, drive, size);
++    if (!startup_volume_unchanged())
++    {
++        fprintf(stderr, "waydaw-volume-cache invalidated\n");
++        startup_volume_discard();
++        return get_mountmgr_fs_info(handle, fd, drive, size);
++    }
++
++    if (audit)
++    {
++        memset(drive, 0, size);
++        status = get_mountmgr_fs_info(handle, fd, drive, size);
++        if (status || memcmp(saved, drive, size))
++        {
++            fprintf(stderr, "waydaw-volume-cache mismatch %08x\n", status);
++            startup_volume_discard();
++            return status;
++        }
++    }
++    else memcpy(drive, saved, size);
++    if (++startup_volume.hits % 512 == 0)
++        fprintf(stderr, "waydaw-volume-cache hits %s %u\n", mode, startup_volume.hits);
++    return STATUS_SUCCESS;
++}
++#else
++#define startup_volume_info get_mountmgr_fs_info
++#endif
++
++
+ /***********************************************************************
+  *           get_dir_data_entry
+  *
+@@ -8063,7 +8272,7 @@
+             break;
+         }
+
+-        if (get_mountmgr_fs_info( handle, fd, drive, sizeof(data) ))
++        if (startup_volume_info( handle, fd, drive, sizeof(data) ))
+         {
+             status = STATUS_NOT_IMPLEMENTED;
+             break;
