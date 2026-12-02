@@ -2090,7 +2090,8 @@ fi
         self.assertIn("session=recovery-required", self.run_command("status").stdout)
         with (runtime / "session.lock").open("r") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        self.assertFalse(self.fixture_processes())
+        # timeout can return before every signalled helper has finished exiting.
+        self.wait_for(lambda: not self.fixture_processes())
 
         self.stop.touch()
         stopped = self.run_command("stop")
