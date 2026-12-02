@@ -37,6 +37,10 @@ jobs:
           ./compat/waydaw-midi/build.sh
       - name: Verify isolated launch and recovery behavior
         run: ./bin/verify-proton-runner-mode
+      - name: Verify MIDI release recovery
+        run: |
+          cc -std=gnu11 -O2 -Wall -Wextra -Werror tests/test_midi_relay.c -lasound -o "$RUNNER_TEMP/test-midi-relay"
+          "$RUNNER_TEMP/test-midi-relay"
       - name: Verify KWin controller compatibility
         run: node tests/test_kwin_controller.cjs
       - name: Build independent audio diagnostics

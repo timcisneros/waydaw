@@ -7,13 +7,19 @@
 #include <string.h>
 #include <time.h>
 
+struct note_state {
+    bool held;
+    snd_seq_event_type_t release_type;
+    unsigned char release_velocity;
+};
+
 struct controller {
     const char *name;
     const char *product;
     int output;
     bool connected;
     snd_seq_addr_t source;
-    bool held[16][128];
+    struct note_state notes[16][128];
 };
 
 static bool usb_property(int card, const char *property, const char *expected)
@@ -33,27 +39,63 @@ static bool same_port(snd_seq_addr_t a, snd_seq_addr_t b)
     return a.client == b.client && a.port == b.port;
 }
 
-static void forward(snd_seq_t *seq, struct controller *controller, snd_seq_event_t *event)
+static int forward(snd_seq_t *seq, const struct controller *controller, snd_seq_event_t *event)
 {
     snd_seq_ev_set_source(event, controller->output);
     snd_seq_ev_set_subs(event);
     snd_seq_ev_set_direct(event);
-    int result = snd_seq_event_output_direct(seq, event);
-    if (result < 0)
+    return snd_seq_event_output_direct(seq, event);
+}
+
+static void retry_release(snd_seq_t *seq, struct controller *controller, int channel, int key)
+{
+    struct note_state *note = &controller->notes[channel][key];
+    snd_seq_event_t event;
+    snd_seq_ev_clear(&event);
+    if (note->release_type == SND_SEQ_EVENT_NOTEON)
+        snd_seq_ev_set_noteon(&event, channel, key, 0);
+    else
+        snd_seq_ev_set_noteoff(&event, channel, key, note->release_velocity);
+    if (forward(seq, controller, &event) >= 0)
+        *note = (struct note_state){0};
+}
+
+static void relay_event(snd_seq_t *seq, struct controller *controller, snd_seq_event_t *event)
+{
+    struct note_state *state = NULL;
+    const snd_seq_ev_note_t *note = &event->data.note;
+    bool note_on = event->type == SND_SEQ_EVENT_NOTEON && note->velocity > 0;
+    if ((event->type == SND_SEQ_EVENT_NOTEON || event->type == SND_SEQ_EVENT_NOTEOFF) &&
+        note->channel < 16 && note->note < 128)
+        state = &controller->notes[note->channel][note->note];
+    if (state && note_on && state->release_type) {
+        // Deliver the earlier release before another press of the same key.
+        retry_release(seq, controller, note->channel, note->note);
+        if (state->release_type)
+            return;
+    }
+    int result = forward(seq, controller, event);
+    if (result >= 0) {
+        if (state)
+            *state = (struct note_state){ .held = note_on };
+    } else {
         fprintf(stderr, "%s: MIDI send failed: %s\n", controller->name, snd_strerror(result));
+        if (state && state->held && !note_on) {
+            state->release_type = event->type;
+            state->release_velocity = note->velocity;
+        }
+    }
 }
 
 static void release_notes(snd_seq_t *seq, struct controller *controller)
 {
     for (int channel = 0; channel < 16; ++channel) {
         for (int key = 0; key < 128; ++key) {
-            if (!controller->held[channel][key])
-                continue;
-            snd_seq_event_t event;
-            snd_seq_ev_clear(&event);
-            snd_seq_ev_set_noteoff(&event, channel, key, 0);
-            forward(seq, controller, &event);
-            controller->held[channel][key] = false;
+            struct note_state *note = &controller->notes[channel][key];
+            if (!controller->connected && note->held && !note->release_type)
+                note->release_type = SND_SEQ_EVENT_NOTEOFF;
+            if (note->release_type)
+                retry_release(seq, controller, channel, key);
         }
     }
 }
@@ -94,15 +136,15 @@ static void follow(snd_seq_t *seq, int input, struct controller *controller)
         ++matches;
     }
 
-    if (controller->connected) {
-        if (matches == 1 && same_port(controller->source, candidate) && subscribed(seq, input, candidate))
-            return;
+    if (controller->connected &&
+        (matches != 1 || !same_port(controller->source, candidate) || !subscribed(seq, input, candidate))) {
         snd_seq_disconnect_from(seq, input, controller->source.client, controller->source.port);
-        release_notes(seq, controller);
         controller->connected = false;
         printf("%s: disconnected\n", controller->name);
     }
-    if (matches == 1 && snd_seq_connect_from(seq, input, candidate.client, candidate.port) >= 0) {
+    release_notes(seq, controller);
+    if (!controller->connected && matches == 1 &&
+        snd_seq_connect_from(seq, input, candidate.client, candidate.port) >= 0) {
         controller->source = candidate;
         controller->connected = true;
         printf("%s: connected from %u:%u\n", controller->name, candidate.client, candidate.port);
@@ -177,12 +219,7 @@ int main(void)
                 struct controller *item = &controllers[i];
                 if (!item->connected || !same_port(item->source, event->source))
                     continue;
-                if (event->type == SND_SEQ_EVENT_NOTEON || event->type == SND_SEQ_EVENT_NOTEOFF) {
-                    const snd_seq_ev_note_t *note = &event->data.note;
-                    if (note->channel < 16 && note->note < 128)
-                        item->held[note->channel][note->note] = event->type == SND_SEQ_EVENT_NOTEON && note->velocity > 0;
-                }
-                forward(seq, item, event);
+                relay_event(seq, item, event);
                 break;
             }
         }
