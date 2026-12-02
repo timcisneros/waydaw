@@ -61,9 +61,11 @@ mkdir "$work/build"
   cd "$work/build"
   "$work/wine-11.21/configure" --enable-win64 --disable-tests --with-x --with-xattr \
     --prefix=/usr --libdir="/usr/$wine_lib" --sysconfdir=/etc/wine "${x11_paths[@]}" \
-    > "$work/configure.log" 2>&1
-  grep -Fxq '#define HAVE_LIBXSHAPE 1' include/config.h
-  make -j6 dlls/winex11.drv/winex11.so > "$work/build.log" 2>&1
+    > "$work/configure.log" 2>&1 || { tail -n 45 "$work/configure.log" >&2; exit 1; }
+  grep -Fxq '#define HAVE_LIBXSHAPE 1' include/config.h ||
+    { printf 'Wine did not detect the XShape development headers.\n' >&2; exit 1; }
+  make -j6 dlls/winex11.drv/winex11.so > "$work/build.log" 2>&1 ||
+    { tail -n 45 "$work/build.log" >&2; exit 1; }
 )
 
 stage="$work/output"
