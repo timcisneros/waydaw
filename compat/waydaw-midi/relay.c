@@ -87,12 +87,12 @@ static void relay_event(snd_seq_t *seq, struct controller *controller, snd_seq_e
     }
 }
 
-static void release_notes(snd_seq_t *seq, struct controller *controller)
+static void release_notes(snd_seq_t *seq, struct controller *controller, bool release_held)
 {
     for (int channel = 0; channel < 16; ++channel) {
         for (int key = 0; key < 128; ++key) {
             struct note_state *note = &controller->notes[channel][key];
-            if (!controller->connected && note->held && !note->release_type)
+            if (release_held && note->held && !note->release_type)
                 note->release_type = SND_SEQ_EVENT_NOTEOFF;
             if (note->release_type)
                 retry_release(seq, controller, channel, key);
@@ -142,13 +142,44 @@ static void follow(snd_seq_t *seq, int input, struct controller *controller)
         controller->connected = false;
         printf("%s: disconnected\n", controller->name);
     }
-    release_notes(seq, controller);
+    release_notes(seq, controller, !controller->connected);
     if (!controller->connected && matches == 1 &&
         snd_seq_connect_from(seq, input, candidate.client, candidate.port) >= 0) {
         controller->source = candidate;
         controller->connected = true;
         printf("%s: connected from %u:%u\n", controller->name, candidate.client, candidate.port);
     }
+}
+
+static int drain_input(snd_seq_t *seq, int input, struct controller *controllers, size_t count)
+{
+    for (int read = 0; read < 128; ++read) {
+        snd_seq_event_t *event;
+        int result = snd_seq_event_input(seq, &event);
+        if (result == -EINTR)
+            continue;
+        if (result == -EAGAIN)
+            break;
+        if (result == -ENOSPC) {
+            // The shared queue may have dropped a release from either controller.
+            fputs("ALSA sequencer input overflow. Releasing held controller notes.\n", stderr);
+            for (size_t i = 0; i < count; ++i)
+                release_notes(seq, &controllers[i], true);
+            continue;
+        }
+        if (result < 0)
+            return result;
+        if (event->dest.port != input)
+            continue;
+        for (size_t i = 0; i < count; ++i) {
+            struct controller *item = &controllers[i];
+            if (!item->connected || !same_port(item->source, event->source))
+                continue;
+            relay_event(seq, item, event);
+            break;
+        }
+    }
+    return 0;
 }
 
 static long long milliseconds(void)
@@ -204,25 +235,8 @@ int main(void)
             goto failed;
         if (result == 0)
             continue;
-        for (int read = 0; read < 128; ++read) {
-            snd_seq_event_t *event;
-            result = snd_seq_event_input(seq, &event);
-            if (result == -EINTR)
-                continue;
-            if (result == -EAGAIN)
-                break;
-            if (result < 0)
-                goto failed;
-            if (event->dest.port != input)
-                continue;
-            for (size_t i = 0; i < sizeof(controllers) / sizeof(*controllers); ++i) {
-                struct controller *item = &controllers[i];
-                if (!item->connected || !same_port(item->source, event->source))
-                    continue;
-                relay_event(seq, item, event);
-                break;
-            }
-        }
+        if (drain_input(seq, input, controllers, sizeof(controllers) / sizeof(*controllers)) < 0)
+            goto failed;
     }
 
 failed:

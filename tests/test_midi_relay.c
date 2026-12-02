@@ -1,7 +1,9 @@
 /* Exercise note handling without an ALSA device. */
 #define main relay_main
 #define snd_seq_event_output_direct mock_output_direct
+#define snd_seq_event_input mock_event_input
 #include "../compat/waydaw-midi/relay.c"
+#undef snd_seq_event_input
 #undef snd_seq_event_output_direct
 #undef main
 #include <assert.h>
@@ -9,6 +11,19 @@
 static bool drop_next;
 static unsigned int delivered;
 static snd_seq_event_t output[8];
+static const int *input_results;
+static size_t input_count;
+static snd_seq_event_t input_event;
+
+int mock_event_input(snd_seq_t *seq, snd_seq_event_t **event)
+{
+    (void)seq;
+    if (!input_count)
+        return -EAGAIN;
+    --input_count;
+    *event = &input_event;
+    return *input_results++;
+}
 
 int mock_output_direct(snd_seq_t *seq, snd_seq_event_t *event)
 {
@@ -38,6 +53,44 @@ static void expect_note(unsigned int index, snd_seq_event_type_t type, int veloc
     assert(output[index].data.note.channel == 1 && output[index].data.note.note == 61);
 }
 
+static void test_input_overflow(void)
+{
+    struct controller controllers[] = {
+        { .name = "First fixture", .output = 1, .connected = true, .source = { 30, 0 } },
+        { .name = "Second fixture", .output = 2, .connected = true, .source = { 31, 0 } },
+    };
+    delivered = 0;
+    send_note(&controllers[0], SND_SEQ_EVENT_NOTEON, 64);
+    send_note(&controllers[1], SND_SEQ_EVENT_NOTEON, 65);
+    drop_next = true;
+    send_note(&controllers[0], SND_SEQ_EVENT_NOTEOFF, 23);
+
+    // The first release is still blocked during overflow recovery. It must
+    // reach the original output before the fresh press of the same key.
+    drop_next = true;
+    const int after_overflow[] = { -ENOSPC, 1 };
+    input_results = after_overflow;
+    input_count = 2;
+    snd_seq_ev_clear(&input_event);
+    snd_seq_ev_set_noteon(&input_event, 1, 61, 66);
+    input_event.source = controllers[0].source;
+    input_event.dest.port = 3;
+    assert(drain_input(NULL, 3, controllers, 2) == 0);
+    assert(delivered == 5);
+    expect_note(2, SND_SEQ_EVENT_NOTEOFF, 0);
+    assert(output[2].source.port == 2);
+    expect_note(3, SND_SEQ_EVENT_NOTEOFF, 23);
+    expect_note(4, SND_SEQ_EVENT_NOTEON, 66);
+    assert(output[3].source.port == 1 && output[4].source.port == 1);
+    assert(controllers[0].connected && controllers[1].connected);
+
+    const int fatal_error[] = { -EIO };
+    input_results = fatal_error;
+    input_count = 1;
+    assert(drain_input(NULL, 3, controllers, 2) == -EIO);
+    assert(delivered == 5);
+}
+
 int main(void)
 {
     struct controller controller = { .name = "Fixture", .connected = true };
@@ -46,22 +99,20 @@ int main(void)
     send_note(&controller, SND_SEQ_EVENT_NOTEON, 64);
     drop_next = true;
     send_note(&controller, SND_SEQ_EVENT_NOTEOFF, 23);
-    release_notes(NULL, &controller);
+    release_notes(NULL, &controller, false);
     expect_note(1, SND_SEQ_EVENT_NOTEOFF, 23);
-    release_notes(NULL, &controller);
+    release_notes(NULL, &controller, false);
     assert(delivered == 2);
 
     // A release generated on unplug survives another failure and a reconnect.
     delivered = 0;
     send_note(&controller, SND_SEQ_EVENT_NOTEON, 64);
-    controller.connected = false;
     drop_next = true;
-    release_notes(NULL, &controller);
+    release_notes(NULL, &controller, true);
     assert(delivered == 1);
-    controller.connected = true;
-    release_notes(NULL, &controller);
+    release_notes(NULL, &controller, false);
     expect_note(1, SND_SEQ_EVENT_NOTEOFF, 0);
-    release_notes(NULL, &controller);
+    release_notes(NULL, &controller, false);
     assert(delivered == 2);
 
     // A repeat press must follow the earlier release and preserve its event type.
@@ -75,7 +126,7 @@ int main(void)
     send_note(&controller, SND_SEQ_EVENT_NOTEON, 66);
     expect_note(1, SND_SEQ_EVENT_NOTEON, 0);
     expect_note(2, SND_SEQ_EVENT_NOTEON, 66);
-    release_notes(NULL, &controller);
+    release_notes(NULL, &controller, false);
     assert(delivered == 3);
     send_note(&controller, SND_SEQ_EVENT_NOTEOFF, 0);
 
@@ -83,9 +134,9 @@ int main(void)
     delivered = 0;
     drop_next = true;
     send_note(&controller, SND_SEQ_EVENT_NOTEON, 64);
-    controller.connected = false;
-    release_notes(NULL, &controller);
+    release_notes(NULL, &controller, true);
     assert(delivered == 0);
-    puts("MIDI relay note delivery and retry checks passed.");
+    test_input_overflow();
+    puts("MIDI relay note delivery, retry, and input overflow checks passed.");
     return 0;
 }
