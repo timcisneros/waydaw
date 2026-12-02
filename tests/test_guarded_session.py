@@ -1873,7 +1873,49 @@ while :; do sleep 0.05; done
         session_log = next(line for line in output.splitlines() if line.startswith("session_log="))
         self.assertIn(session_log, result.stdout)
 
+    def test_concurrent_stop_requests_share_the_cleanup_result(self):
+        self.make_fl_studio_fixture()
+        entered = self.home / "cleanup-entered"
+        release = self.home / "cleanup-release"
+        self.env["TEST_CLEANUP_ENTERED"] = str(entered)
+        self.env["TEST_CLEANUP_RELEASE"] = str(release)
+        self.releases.add(release)
+        gate = '''
+touch "$TEST_CLEANUP_ENTERED"
+while [[ ! -e "$TEST_CLEANUP_RELEASE" ]]; do sleep .03; done
+'''
+        self.script(self.runner / "wineserver", 'if [[ "$1" == -k ]]; then\n' + gate + '\nfi')
+        self.script(self.fake / "wineserver",
+                    'if grep -q "^wine:" "$TEST_EVENTS" 2>/dev/null; then\n' + gate + '\nfi')
+        self.script(self.fake / "flock", '''
+if [[ "$1" == -w && "$2" == 45 ]]; then printf 'stop-wait\\n' >> "$TEST_EVENTS"; fi
+exec /usr/bin/flock "$@"
+''')
+        for app in ("start", "fl-studio"):
+            with self.subTest(app=app):
+                for marker in (self.events, entered, release):
+                    marker.unlink(missing_ok=True)
+                launch = self.start_command(app, env={"TEST_WINE_HOLD": "1"})
+                self.wait_for(lambda: "wine:" in self.event_text(), launch)
+                first = self.start_command("stop")
+                self.wait_for(entered.exists, launch)
+                second = self.start_command("stop")
+                self.wait_for(lambda: self.event_text().count("stop-wait\n") == 2, launch)
+                # Also exercise a repeated signal directly, regardless of
+                # whether Stop can see that cleanup is already underway.
+                launch.send_signal(signal.SIGTERM)
+                release.touch()
+                for request in (first, second):
+                    output, _ = request.communicate(timeout=8)
+                    self.assertEqual(request.returncode, 0, output)
+                launch.communicate(timeout=5)
+                self.assertEqual(launch.returncode, 143)
+                self.assertIn("session=stopped", self.run_command("status").stdout)
+
     def test_stop_accepts_legacy_session_record_without_log_path(self):
+        launcher = self.root / "bin/waydaw"
+        old_result_path = 'completion_file="$runtime_dir/session-$$-$birth_time.result"'
+        launcher.write_text(launcher.read_text().replace('completion_file="$log_dir/cleanup.result"', old_result_path))
         process = self.launch(TEST_WINE_HOLD="1")
         self.wait_for(lambda: "wine:" in self.event_text(), process)
         state = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw/session.state"

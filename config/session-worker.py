@@ -88,6 +88,24 @@ def wait_until(predicate, seconds):
     return True
 
 
+def terminate(pid, birth):
+    # Pin the target before checking its birth time. A new process reusing
+    # the numeric PID cannot receive a signal sent through this descriptor.
+    try:
+        pidfd = os.pidfd_open(pid)
+    except ProcessLookupError:
+        return 0
+    try:
+        state = process(pid)
+        if state and state[0] == birth:
+            signal.pidfd_send_signal(pidfd, signal.SIGTERM)
+    except ProcessLookupError:
+        pass  # The supervisor can finish on its own while Stop is starting.
+    finally:
+        os.close(pidfd)
+    return 0
+
+
 def stop(receipt, label):
     if not receipt.exists():
         return 0
@@ -142,7 +160,9 @@ if __name__ == "__main__":
             sys.exit(run(*(Path(value) for value in sys.argv[2:5]), *sys.argv[5:]))
         if sys.argv[1] == "stop":
             sys.exit(stop(Path(sys.argv[2]), sys.argv[3]))
-        raise ValueError("expected run or stop")
+        if sys.argv[1] == "terminate":
+            sys.exit(terminate(*map(int, sys.argv[2:4])))
+        raise ValueError("expected run, stop, or terminate")
     except (OSError, ValueError) as error:
         print(f"ERROR: {error}; recovery required.", file=sys.stderr, flush=True)
         sys.exit(1)

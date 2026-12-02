@@ -22,6 +22,23 @@ waydaw_same_process() {
   [[ -n "$2" && "$(waydaw_process_start "$1" "${3:-}" || true)" == "$2" ]]
 }
 
+waydaw_protect_cleanup() {
+  # Catch repeated signals in the supervisor. Exec'd helpers keep their
+  # normal signal dispositions.
+  trap ':' INT TERM HUP PIPE
+}
+
+waydaw_exit_on_signal() {
+  waydaw_protect_cleanup
+  exit "$1"
+}
+
+waydaw_request_session_stop() {
+  local pid="$1" birth="$2" cancelled="$3"
+  [[ -n "$cancelled" && -e "$cancelled" ]] ||
+    python3 "$ROOT_DIR/config/session-worker.py" terminate "$pid" "$birth"
+}
+
 waydaw_worker_running() {
   local receipt="$1"
   local -a owner=()

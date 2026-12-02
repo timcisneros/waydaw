@@ -65,7 +65,7 @@ if [[ "${1:-}" == stop ]]; then
   if active_session; then
     printf 'session_log=%s/session.log\n' "${session[5]}"
     completion="${session[5]}/cleanup.result"
-    kill -TERM "${session[0]}"
+    waydaw_request_session_stop "${session[0]}" "${session[1]}" "${session[5]}/cancelled"
     flock -w 45 "$lock" true || fail 'FL Studio did not stop within 45 seconds.'
     [[ -f "$completion" && "$(<"$completion")" == 0 ]] || fail 'FL Studio cleanup failed. Inspect the session log and retry Stop.'
   else
@@ -159,8 +159,9 @@ completion="$log_dir/cleanup.result"
 worker_state="$log_dir/fl-studio-worker.state"
 worker_result="$log_dir/fl-studio-worker.result"
 cleanup() {
-  local result=$? cleanup_result=0
-  trap - EXIT INT TERM HUP PIPE
+  waydaw_protect_cleanup
+  trap - EXIT
+  local result="$1" cleanup_result=0
   exec >>"$log_dir/session.log" 2>&1
   if ! clear_session "$log_dir" "$wineserver"; then
     printf 'ERROR: FL Studio cleanup failed; run waydaw stop to retry.\n'
@@ -170,11 +171,11 @@ cleanup() {
   [[ "$result" != 0 ]] || result="$cleanup_result"
   exit "$result"
 }
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
-trap 'exit 141' PIPE
+trap 'cleanup "$?"' EXIT
+trap 'waydaw_exit_on_signal 130' INT
+trap 'waydaw_exit_on_signal 143' TERM
+trap 'waydaw_exit_on_signal 129' HUP
+trap 'waydaw_exit_on_signal 141' PIPE
 temporary="$(mktemp "$runtime_dir/.fl-studio-XXXXXX")"
 printf '%s\n' "$$" "$birth" "$prefix" "$ROOT_DIR" "$wineserver" "$log_dir" > "$temporary"
 mv -- "$temporary" "$receipt"

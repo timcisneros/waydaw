@@ -71,8 +71,11 @@ read_session() {
 require_session_scope() {
   [[ ! -e "$state_file" ]] || {
     read_session || fail 'Invalid session record; recovery required. Preserve the record and inspect the session log.'
-    [[ "${session[2]}" == "$prefix" && "${session[3]}" == "$ROOT_DIR" ]] || fail "Recorded session belongs to ${session[3]} with prefix ${session[2]}; use that configuration to stop it."
+    require_recorded_scope
   }
+}
+require_recorded_scope() {
+  [[ "${session[2]}" == "$prefix" && "${session[3]}" == "$ROOT_DIR" ]] || fail "Recorded session belongs to ${session[3]} with prefix ${session[2]}; use that configuration to stop it."
 }
 write_session() {
   local temporary
@@ -220,16 +223,20 @@ case "$command" in
       exit 0
     fi
     if active_session; then
-      require_session_scope
+      require_recorded_scope
+      legacy_completion="$runtime_dir/session-${session[0]}-${session[1]}.result"
+      completion_file="$legacy_completion"
+      cancelled=
       if [[ -n "${session[4]:-}" ]]; then
         printf 'session_log=%s\n' "${session[4]}"
+        completion_file="${session[4]%/*}/cleanup.result"
+        cancelled="${session[4]%/*}/cancelled"
       fi
-      completion_file="$runtime_dir/session-${session[0]}-${session[1]}.result"
-      kill -TERM "${session[0]}"
+      waydaw_request_session_stop "${session[0]}" "${session[1]}" "$cancelled"
       flock -w 45 "$lock_file" true || fail 'Session did not stop within 45 seconds; inspect its log.'
+      [[ -f "$completion_file" ]] || completion_file="$legacy_completion"
       [[ -f "$completion_file" ]] || fail 'Supervisor stopped without a cleanup result; inspect the session log.'
       [[ "$(cat "$completion_file")" == 0 ]] || fail 'Session cleanup failed; inspect the session log and retry Stop.'
-      rm -f "$completion_file"
     else
       umask 077
       mkdir -p "$runtime_dir"
@@ -278,13 +285,14 @@ log_dir="$(mktemp -d "$log_root/$(date +%Y%m%d-%H%M%S)-XXXXXX")"
 printf 'session_log=%s/session.log\n' "$log_dir"
 exec > >(tee --output-error=warn-nopipe -a "$log_dir/session.log" 9>&-) 2>&1
 birth_time="$(waydaw_process_start "$$")"
-completion_file="$runtime_dir/session-$$-$birth_time.result"
+completion_file="$log_dir/cleanup.result"
 cancelled="$log_dir/cancelled"
 worker_pids=()
 recording_setup_pid=
 cleanup() {
-  local result=$? cleanup_result=0 pid
-  trap - EXIT INT TERM HUP PIPE
+  waydaw_protect_cleanup
+  trap - EXIT
+  local result="$1" cleanup_result=0 pid
   # Cleanup must not depend on the terminal reader or a live logging relay.
   exec >>"$log_dir/session.log" 2>&1
   # Publish cancellation first: even a child not yet scheduled cannot exec.
@@ -308,11 +316,11 @@ cleanup() {
   [[ "$result" != 0 ]] || result="$cleanup_result"
   exit "$result"
 }
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
-trap 'exit 141' PIPE
+trap 'cleanup "$?"' EXIT
+trap 'waydaw_exit_on_signal 130' INT
+trap 'waydaw_exit_on_signal 143' TERM
+trap 'waydaw_exit_on_signal 129' HUP
+trap 'waydaw_exit_on_signal 141' PIPE
 # Publish the active identity only after Stop can invoke the cleanup handler.
 mkdir "$log_dir/authorization"
 # Used by the sourced authorization dispatcher.
