@@ -215,8 +215,7 @@ def bome_ports(ports, application, proc_root=Path("/proc")):
     return {name: sorted(addresses) for name, addresses in result.items()}
 
 
-def select_session_ports(ports, app, runtime):
-    selected = select_ports(ports, app["pid"], os.environ)
+def session_relay_input(ports, app, runtime):
     receipt = runtime / "controller-relay.state"
     try:
         owner = receipt.read_text().splitlines()
@@ -231,7 +230,7 @@ def select_session_ports(ports, app, runtime):
             raise RoutingError("Cannot verify the session's MIDI input mode") from log_error
         if used_relay:
             raise RoutingError("The WayDAW controller relay ownership record is missing") from error
-        return selected
+        return None
     if len(owner) != 3 or owner[2] != "process-group-v1":
         raise RoutingError("The WayDAW controller relay is unavailable")
     group, birth = map(int, owner[:2])
@@ -242,7 +241,21 @@ def select_session_ports(ports, app, runtime):
     owned = [port for port in inputs if process(port["pid"], Path("/proc"))[1] == group]
     if len(owned) != 1:
         raise RoutingError("Expected one session-owned Launchpad relay port")
-    selected["launchpad_input"] = owned[0]["address"]
+    return owned[0]["address"]
+
+
+def select_session_ports(ports, app, runtime, *, clear=False):
+    selected = select_ports(ports, app["pid"], os.environ)
+    try:
+        relay_input = session_relay_input(ports, app, runtime)
+    except (OSError, ValueError, IndexError):
+        # Clear can disconnect the known physical and bus sources while the
+        # relay is unavailable. Relay inputs still require verified ownership.
+        if clear:
+            return selected
+        raise
+    if relay_input is not None:
+        selected["launchpad_input"] = relay_input
     return selected
 
 
@@ -311,11 +324,12 @@ def main(argv=None):
         return 0
     ports, links = snapshot()
     app = guarded_application(root, runtime)
-    selected = select_session_ports(ports, app, runtime)
+    clear = args.command == "clear"
+    selected = select_session_ports(ports, app, runtime, clear=clear)
     bome = None
     bome_addresses = {"inputs": [], "outputs": []}
     needs_bome = args.command in {"check", "route"} and args.mode == "bome"
-    if args.command != "clear" and (needs_bome or (runtime / "bome.state").exists()):
+    if not clear and (needs_bome or (runtime / "bome.state").exists()):
         bome = guarded_application(root, runtime, "bome")
         bome_addresses = bome_ports(ports, bome)
     outputs = bome_addresses["outputs"]
@@ -329,17 +343,17 @@ def main(argv=None):
         report["inventory"] = list(ports.values())
         print(json.dumps(report, indent=2))
         return 0
-    plan = changes(selected, links, args.mode, clear=args.command == "clear", bome_outputs=outputs)
+    plan = changes(selected, links, args.mode, clear=clear, bome_outputs=outputs)
     input_plan = reconnect_input(selected, bome_addresses, project) if args.reconnect else []
     plan = input_plan + plan
     report["changes"] = plan
     project_ready = args.mode == "direct" or all(project.values()) or bool(input_plan)
-    report["ready"] = not plan and project_ready and args.command != "clear"
+    report["ready"] = not clear and not plan and project_ready
     if args.command == "check":
         print(json.dumps(report, indent=2))
         return 0 if report["ready"] else 1
     if args.apply:
-        if args.command != "clear" and not project_ready:
+        if not clear and not project_ready:
             raise RoutingError("Bome project ports are not connected: route Launchpad input to MIDI Through in Bome first")
         for action, src, dst in plan:
             if guarded_application(root, runtime) != app:
@@ -347,7 +361,7 @@ def main(argv=None):
             if bome is not None and guarded_application(root, runtime, "bome") != bome:
                 raise RoutingError("Bome session changed before MIDI routing")
             current_ports, _ = snapshot()
-            if select_session_ports(current_ports, app, runtime) != selected:
+            if select_session_ports(current_ports, app, runtime, clear=clear) != selected:
                 raise RoutingError("MIDI ports changed before routing")
             if bome is not None and bome_ports(current_ports, bome) != bome_addresses:
                 raise RoutingError("Bome ports changed before routing")
@@ -358,7 +372,7 @@ def main(argv=None):
                 if ((src, dst) in current) != (action == "connect"):
                     raise RoutingError(f"Could not {action} MIDI route {src} -> {dst}")
         current_ports, actual = snapshot()
-        if select_session_ports(current_ports, app, runtime) != selected:
+        if select_session_ports(current_ports, app, runtime, clear=clear) != selected:
             raise RoutingError("MIDI ports changed while routing")
         if guarded_application(root, runtime) != app:
             raise RoutingError("Session changed while routing")
@@ -370,9 +384,9 @@ def main(argv=None):
         report["applied"] = True
         report["connections"] = sorted(actual)
         report["bome_project"] = project_connections(selected, bome_addresses, actual)
-        report["ready"] = (not changes(selected, actual, args.mode, bome_outputs=outputs)
-                           and (args.mode == "direct" or all(report["bome_project"].values()))) if args.command != "clear" else False
-        if args.command != "clear" and not report["ready"]:
+        report["ready"] = (not clear and not changes(selected, actual, args.mode, bome_outputs=outputs)
+                           and (args.mode == "direct" or all(report["bome_project"].values())))
+        if not clear and not report["ready"]:
             raise RoutingError("MIDI routing changed before verification")
     print(json.dumps(report, indent=2))
     return 0

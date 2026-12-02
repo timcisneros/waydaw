@@ -332,6 +332,39 @@ class MidiCommandTests(unittest.TestCase):
                 midi.main(["route", "--mode", "direct", "--apply"])
             run.assert_not_called()
 
+    def test_clear_disconnects_only_verified_sources_when_relay_ownership_is_unavailable(self):
+        ports, _ = midi.parse_ports(INVENTORY + """client 132: 'WayDAW Controllers' [type=user,pid=5011]
+    0 'WayDAW Launchpad S'
+""")
+        runtime = Path(os.environ["XDG_RUNTIME_DIR"]) / "waydaw"
+        runtime.mkdir()
+        receipt = runtime / "controller-relay.state"
+        (self.log_directory / "controller-relay.ready").touch()
+        physical = ("20:0", "129:0")
+        bus = ("14:0", "129:0")
+        relay = ("132:0", "129:0")
+        unrelated = ("14:0", "128:0")
+
+        for owner, verified in ((None, False), ("5010\n11\nprocess-group-v1\n", False),
+                                ("5010\n10\nprocess-group-v1\n", True)):
+            with self.subTest(owner=owner):
+                if owner is not None:
+                    receipt.write_text(owner)
+                links = {physical, bus, relay, unrelated}
+
+                def disconnect(command, **_):
+                    self.assertEqual(command[:2], ["aconnect", "-d"])
+                    links.remove(tuple(command[2:]))
+                    return Mock(returncode=0)
+
+                with patch.object(midi, "snapshot", side_effect=lambda: (ports, set(links))), \
+                     patch.object(midi, "guarded_application", return_value=self.app), \
+                     patch.object(midi, "process", return_value=(10, 5010)), \
+                     patch.object(midi.subprocess, "run", side_effect=disconnect), \
+                     patch("builtins.print"):
+                    self.assertEqual(midi.main(["clear", "--mode", "direct", "--apply"]), 0)
+                self.assertEqual(links, {unrelated} if verified else {unrelated, relay})
+
     def test_missing_bome_project_prevents_route_mutation_and_ready_check(self):
         ports, _ = midi.parse_ports(INVENTORY)
         with patch.object(midi, "snapshot", return_value=(ports, {("14:0", "129:0")})), \
