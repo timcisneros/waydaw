@@ -2556,8 +2556,9 @@ exit 17
                 self.assertIn("--detailederror", self.event_text())
                 self.assertIn("session=stopped", self.run_command("status").stdout)
 
-    def test_desktop_frontend_avoids_repeating_a_delivered_relay_notification(self):
+    def test_desktop_frontend_avoids_repeating_delivered_midi_notifications(self):
         self.enable_controller_relay("")
+        relay_config = Path(self.env["XDG_CONFIG_HOME"]) / "waydaw/controller-relay"
         gate = self.home / "relay-exit"
         self.env["TEST_RELAY_EXIT"] = str(gate)
         relay = self.root / ".local-tools/waydaw-midi/relay"
@@ -2566,25 +2567,48 @@ echo controller_relay=ready
 while [[ ! -e "$TEST_RELAY_EXIT" ]]; do sleep .03; done
 exit 23
 ''')
-        self.script(self.fake / "notify-send",
-                    'printf "notification:%s\\n" "$*" >> "$TEST_EVENTS"; exit "$TEST_NOTIFY_RESULT"')
+        self.script(self.fake / "notify-send", '''
+printf 'notification:%s\\n' "$*" >> "$TEST_EVENTS"
+case "$*" in
+    *'WayDAW: Bome stopped'*) exit "$TEST_BOME_NOTIFY_RESULT" ;;
+    *) exit "$TEST_RELAY_NOTIFY_RESULT" ;;
+esac
+''')
         self.script(self.fake / "kdialog", 'printf "dialog:%s\\n" "$*" >> "$TEST_EVENTS"')
-        for notify_exit, live_exit, cleanup_exit in ((0, 0, 0), (1, 0, 0), (0, 17, 0), (0, 0, 1)):
-            with self.subTest(notify=notify_exit, live=live_exit, cleanup=cleanup_exit):
-                for marker in (self.events, self.stop, gate):
+        for bome_notify, relay_notify, live_exit, cleanup_exit in (
+            (None, 0, 0, 0), (None, 1, 0, 0), (None, 0, 17, 0), (None, 0, 0, 1),
+            (0, None, 0, 0), (1, None, 0, 0), (0, None, 17, 0), (0, None, 0, 1),
+            (0, 0, 0, 0), (0, 1, 0, 0), (1, 0, 0, 0),
+        ):
+            with self.subTest(bome=bome_notify, relay=relay_notify, live=live_exit, cleanup=cleanup_exit):
+                for marker in (self.events, self.stop, self.bome_stop, gate, relay_config):
                     marker.unlink(missing_ok=True)
-                launch = self.start_command("start", executable="waydaw-desktop", env={
+                args = ["start"]
+                if bome_notify is not None:
+                    args.append("--with-bome")
+                if relay_notify is not None:
+                    relay_config.touch()
+                launch = self.start_command(*args, executable="waydaw-desktop", env={
                     "TEST_WINE_HOLD": "1", "TEST_WINE_FINAL_EXIT": str(live_exit),
-                    "TEST_NOTIFY_RESULT": str(notify_exit), "TEST_CLEANUP_FAIL": str(cleanup_exit),
+                    "TEST_BOME_RUNTIME_EXIT": "23", "TEST_BOME_NOTIFY_RESULT": str(bome_notify),
+                    "TEST_RELAY_NOTIFY_RESULT": str(relay_notify), "TEST_CLEANUP_FAIL": str(cleanup_exit),
                 })
-                self.wait_for(lambda: "wine:" in self.event_text(), launch)
-                gate.touch()
-                self.wait_for(lambda: "notification:" in self.event_text(), launch)
+                self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), launch)
+                if bome_notify is not None:
+                    self.bome_stop.touch()
+                if relay_notify is not None:
+                    gate.touch()
+                notifications = [value for value in (bome_notify, relay_notify) if value is not None]
+                self.wait_for(lambda: self.event_text().count("notification:") == len(notifications), launch)
+                self.assertIsNone(launch.poll())
                 self.stop.touch()
                 launch.communicate(timeout=6)
-                self.assertEqual(launch.returncode, live_exit or 1)
-                self.assertEqual(self.event_text().count("notification:"), 1)
-                self.assertEqual("--detailederror" in self.event_text(), bool(notify_exit or live_exit or cleanup_exit))
+                self.assertEqual(launch.returncode, live_exit or (23 if bome_notify is not None else 1))
+                self.assertEqual(self.event_text().count("notification:"), len(notifications))
+                self.assertEqual("--detailederror" in self.event_text(), any((*notifications, live_exit, cleanup_exit)))
+                if cleanup_exit:
+                    recovered = self.run_command("stop")
+                    self.assertEqual(recovered.returncode, 0, recovered.stdout)
 
     def test_compatibility_entry_points_use_the_supervisor(self):
         for executable, marker in (("session", "with_bome=1"), ("ableton-wayland", "with_bome=0")):

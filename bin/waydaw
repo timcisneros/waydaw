@@ -374,17 +374,17 @@ notify_runtime_failure() {
 }
 
 check_bome_runtime() {
-  local message temporary
+  local message temporary live_open=0
   [[ "$with_bome" == 1 && -z "$bome_runtime_exit" ]] || return 0
   if [[ -f "$log_dir/bome.result" ]]; then
     bome_runtime_exit="$(waydaw_worker_exit_code "$log_dir/bome.result")"
-    message="Bome exited with code $bome_runtime_exit. MIDI translation is unavailable. Ableton remains open; save your work before restarting the full session."
+    message="Bome exited with code $bome_runtime_exit. MIDI translation is unavailable."
   elif (( SECONDS >= bome_owner_check )); then
     # Check identity once per second; result-file polling stays inexpensive.
     bome_owner_check=$((SECONDS + 1))
     waydaw_same_process "$bome_pid" "$bome_birth" "$bome_pid" && return 0
     bome_runtime_exit=1
-    message='Bome monitoring failed: its process owner exited without a result. MIDI translation may be unavailable. Ableton remains open; save your work before restarting the full session.'
+    message='Bome monitoring failed: its process owner exited without a result. MIDI translation may be unavailable.'
   else
     return 0
   fi
@@ -397,11 +397,17 @@ check_bome_runtime() {
     fi
   fi
   if [[ "$bome_runtime_exit" == 0 ]]; then
-    printf 'bome_exit=0; Bome closed normally; Ableton remains open.\n' || true
+    printf 'bome_exit=0; Bome closed normally.\n' || true
     return 0
   fi
+  if [[ ! -f "$log_dir/ableton.result" ]]; then
+    message+=' Ableton remains open so you can save before restarting WayDAW.'
+    live_open=1
+  fi
   printf 'ERROR: %s See %s/logs/bome.log\n' "$message" "$ROOT_DIR" >&2 || true
-  notify_runtime_failure 'WayDAW: Bome stopped' "$message" || true
+  if [[ "$live_open" == 1 ]] && notify_runtime_failure 'WayDAW: Bome stopped' "$message"; then
+    bome_notified=1
+  fi
   return 0
 }
 
@@ -486,6 +492,7 @@ if [[ "$with_bome" == 1 ]]; then
   printf 'bome_readiness=gui-initialized\n'
 fi
 bome_runtime_exit=""
+bome_notified=0
 bome_owner_check=$SECONDS
 controller_relay_runtime_failed=0
 controller_relay_notified=0
@@ -511,12 +518,16 @@ wait_worker_result ableton "$worker_pid" || result=$?
 check_controller_relay_runtime 1
 if [[ -n "$bome_runtime_exit" && "$bome_runtime_exit" != 0 ]]; then
   printf 'ERROR: Bome failed during this session (exit=%s); inspect %s/logs/bome.log.\n' "$bome_runtime_exit" "$ROOT_DIR" >&2 || true
-  [[ "$result" != 0 ]] || result="$bome_runtime_exit"
 fi
-if [[ "$controller_relay_runtime_failed" == 1 && "$result" == 0 ]]; then
-  result=1
-  if [[ "$controller_relay_notified" == 1 ]]; then
-    desktop_exit_reason=reported-relay-failure
+if [[ "$result" == 0 ]]; then
+  result="${bome_runtime_exit:-0}"
+  if [[ "$result" == 0 && "$controller_relay_runtime_failed" == 1 ]]; then
+    result=1
+  fi
+  if [[ "$result" != 0 &&
+        ( "${bome_runtime_exit:-0}" == 0 || "$bome_notified" == 1 ) &&
+        ( "$controller_relay_runtime_failed" == 0 || "$controller_relay_notified" == 1 ) ]]; then
+    desktop_exit_reason="reported-runtime-failure:$result"
   fi
 fi
 exit "$result"

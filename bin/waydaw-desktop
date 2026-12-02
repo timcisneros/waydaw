@@ -18,8 +18,13 @@ if [[ "$result" != 0 ]]; then
   if [[ ( "$command" == start || "$command" == fl-studio ) && "$session_log" == */session.log &&
         -f "$directory/cleanup.result" && -f "$directory/desktop.result" &&
         "$(cat -- "$directory/cleanup.result" 2>/dev/null)" == 0 ]]; then
-    case "$(cat -- "$directory/desktop.result" 2>/dev/null):$result" in
-      cancelled:129|cancelled:130|cancelled:143|reported-relay-failure:1) exit "$result" ;;
+    case "$(cat -- "$directory/desktop.result" 2>/dev/null)" in
+      "reported-runtime-failure:$result") exit "$result" ;;
+      cancelled)
+        case "$result" in
+          129|130|143) exit "$result" ;;
+        esac
+        ;;
     esac
   fi
   details_log="$log_file"

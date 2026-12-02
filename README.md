@@ -44,8 +44,9 @@ After startup, a Bome failure marks `status` as `session=degraded`, with
 critical desktop notification when `notify-send` is available. Ableton stays
 open so you can save before closing and restarting the full session. If Ableton
 later exits successfully, the session returns Bome's failure code; an Ableton
-error keeps its own exit code. A normal Bome quit reports `bome=stopped` without
-an error alert and lets Ableton continue.
+error keeps its own exit code. KDE shows an error at close if the runtime
+notification failed or if Ableton or session cleanup failed. A normal Bome quit
+reports `bome=stopped` without an error alert and lets Ableton continue.
 Status is read-only. If the supervisor cannot publish its Bome health record,
 status falls back to this session's worker result and verifies the worker's
 PID, birth time, and process group. Missing or invalid ownership for a
