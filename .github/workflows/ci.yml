@@ -70,7 +70,7 @@ jobs:
       - name: Install Wine build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y autoconf bison flex gcc-mingw-w64-x86-64 \
+          sudo apt-get install -y autoconf bison flex gcc-mingw-w64-x86-64 pkg-config \
             rpm2cpio cpio libfreetype-dev libx11-dev libxext-dev libxcomposite-dev libxcursor-dev \
             libxi-dev libxfixes-dev libxinerama-dev libxrandr-dev libxxf86vm-dev
       - name: Build the patched Wine module from pinned source

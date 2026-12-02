@@ -160,9 +160,10 @@ correction, WayDAW enables that correction on XWayland. Removing the runtime
 selection restores the system Wine path for FL Studio.
 
 To rebuild the tested Fedora variant, start with Wine `11.21-1.fc45` for
-x86-64. Install the C compiler and build tools, `rpm2cpio`, `cpio`, and
-the FreeType and X11 development headers including Xext for XShape. Give the builder a new
-runtime directory under an existing parent. It checks the source RPM and
+x86-64. Install the C compiler and build tools, `rpm2cpio`, `cpio`,
+`pkg-config`, and the FreeType and X11 development headers including Xext
+for XShape. Give the builder a new runtime directory under an existing
+parent. It checks the source RPM and
 companion Wine binaries before assembling the runtime. A local copy of
 `wine-11.21-1.fc45.src.rpm` can be passed as the second argument.
 

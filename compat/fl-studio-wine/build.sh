@@ -43,7 +43,7 @@ srpm="$(realpath -e -- "$srpm")"
 printf '%s  %s\n' "$srpm_digest" "$srpm" | sha256sum --check --status
 (
   cd "$work"
-  rpm2cpio "$srpm" | cpio --quiet -id ./wine-11.21.tar.xz ./wine-cjk.patch ./wine-staging-11.21.tar.gz
+  rpm2cpio "$srpm" | cpio --quiet -id
   tar -xf wine-11.21.tar.xz
   patch -d wine-11.21 -Np1 < wine-cjk.patch > patches.log
   tar -xzf wine-staging-11.21.tar.gz -C wine-11.21 --strip-components=1
