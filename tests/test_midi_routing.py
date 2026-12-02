@@ -284,6 +284,11 @@ class MidiCommandTests(unittest.TestCase):
     def setUp(self):
         runtime = tempfile.TemporaryDirectory()
         self.addCleanup(runtime.cleanup)
+        self.log_directory = Path(runtime.name) / "logs/current"
+        self.log_directory.mkdir(parents=True)
+        self.app = {"pid": 4200, "owner": ["4120", "1", "process-group-v1"],
+                    "session": ["4100", "10", "/fixture-prefix", str(ROOT),
+                                str(self.log_directory / "session.log")]}
         environment = patch.dict(os.environ, XDG_RUNTIME_DIR=runtime.name,
                                  WAYDAW_LAUNCHPAD_PORT="", WAYDAW_MIDI_BUS_PORT="")
         environment.start()
@@ -296,16 +301,41 @@ class MidiCommandTests(unittest.TestCase):
         with patch.object(midi, "snapshot", side_effect=[(ports, links), (ports, links),
                           (ports, links | {("20:0", "128:0")})]), \
              patch.object(midi, "bome_ports", return_value=bome), \
-             patch.object(midi, "guarded_application", return_value={"pid": 4200}), \
+             patch.object(midi, "guarded_application", return_value=self.app), \
              patch.object(midi.subprocess, "run", return_value=Mock(returncode=0)) as run, \
              patch("builtins.print"):
             self.assertEqual(midi.main(["route", "--reconnect", "--apply"]), 0)
             self.assertEqual(run.call_args.args[0], ["aconnect", "20:0", "128:0"])
 
+    def test_reconnect_refuses_a_missing_relay_owner(self):
+        ports, _ = midi.parse_ports(INVENTORY)
+        links = {("128:1", "14:0"), ("14:0", "129:0")}
+        for filename in ("controller-relay.ready", "controller-relay.result", "controller-relay.log"):
+            with self.subTest(filename=filename):
+                marker = self.log_directory / filename
+                marker.touch()
+                with patch.object(midi, "snapshot", return_value=(ports, links)), \
+                     patch.object(midi, "guarded_application", return_value=self.app), \
+                     patch.object(midi, "bome_ports", return_value={"inputs": ["128:0"], "outputs": ["128:1"]}), \
+                     patch.object(midi.subprocess, "run") as run:
+                    with self.assertRaisesRegex(midi.RoutingError, "relay ownership record is missing"):
+                        midi.main(["route", "--reconnect", "--apply"])
+                    run.assert_not_called()
+                marker.unlink()
+
+    def test_route_refuses_an_unavailable_session_log_directory(self):
+        self.log_directory.rmdir()
+        with patch.object(midi, "snapshot", return_value=midi.parse_ports(INVENTORY)), \
+             patch.object(midi, "guarded_application", return_value=self.app), \
+             patch.object(midi.subprocess, "run") as run:
+            with self.assertRaisesRegex(midi.RoutingError, "Cannot verify the session's MIDI input mode"):
+                midi.main(["route", "--mode", "direct", "--apply"])
+            run.assert_not_called()
+
     def test_missing_bome_project_prevents_route_mutation_and_ready_check(self):
         ports, _ = midi.parse_ports(INVENTORY)
         with patch.object(midi, "snapshot", return_value=(ports, {("14:0", "129:0")})), \
-             patch.object(midi, "guarded_application", return_value={"pid": 4200, "owner": ["4120", "1", "process-group-v1"]}), \
+             patch.object(midi, "guarded_application", return_value=self.app), \
              patch.object(midi.subprocess, "run") as run, patch("builtins.print"):
             self.assertEqual(midi.main(["check"]), 1)
             with self.assertRaisesRegex(midi.RoutingError, "Bome project ports"):
@@ -317,7 +347,7 @@ class MidiCommandTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as state, \
              patch.dict(os.environ, {"XDG_RUNTIME_DIR": "", "XDG_STATE_HOME": state}), \
              patch.object(midi, "snapshot", return_value=(ports, links)), \
-             patch.object(midi, "guarded_application", return_value={"pid": 4200}) as discover, \
+             patch.object(midi, "guarded_application", return_value=self.app) as discover, \
              patch("builtins.print"):
             self.assertEqual(midi.main(["inspect"]), 0)
             discover.assert_called_once_with(ROOT, Path(state) / "waydaw")
@@ -325,7 +355,7 @@ class MidiCommandTests(unittest.TestCase):
     def test_dry_run_and_failed_check_do_not_change_alsa(self):
         ports, links = midi.parse_ports(INVENTORY)
         with patch.object(midi, "snapshot", return_value=(ports, links)), \
-             patch.object(midi, "guarded_application", return_value={"pid": 4200, "owner": ["4120", "1", "process-group-v1"]}), \
+             patch.object(midi, "guarded_application", return_value=self.app), \
              patch.object(midi.subprocess, "run") as run, patch("builtins.print"):
             self.assertEqual(midi.main(["route"]), 0)
             self.assertEqual(midi.main(["check"]), 1)
@@ -336,7 +366,7 @@ class MidiCommandTests(unittest.TestCase):
         links |= {("20:0", "128:0"), ("128:1", "14:0")}
         with patch.object(midi, "bome_ports", return_value={"inputs": ["128:0"], "outputs": ["128:1"]}), \
              patch.object(midi, "snapshot", return_value=(ports, links)), \
-             patch.object(midi, "guarded_application", side_effect=[{"pid": 4200}, {"pid": 4300, "owner": ["4120", "1", "process-group-v1"]}, {"pid": 9999}]), \
+             patch.object(midi, "guarded_application", side_effect=[self.app, {**self.app, "pid": 4300}, {"pid": 9999}]), \
              patch.object(midi.subprocess, "run") as run, patch("builtins.print"):
             with self.assertRaisesRegex(midi.RoutingError, "Session changed"):
                 midi.main(["route", "--apply"])
@@ -348,7 +378,7 @@ class MidiCommandTests(unittest.TestCase):
         links |= {("20:0", "128:0"), ("128:1", "14:0")}
         with patch.object(midi, "bome_ports", return_value={"inputs": ["128:0"], "outputs": ["128:1"]}), \
              patch.object(midi, "snapshot", side_effect=[(ports, links), (changed, links)]), \
-             patch.object(midi, "guarded_application", return_value={"pid": 4200, "owner": ["4120", "1", "process-group-v1"]}), \
+             patch.object(midi, "guarded_application", return_value=self.app), \
              patch.object(midi.subprocess, "run") as run, patch("builtins.print"):
             with self.assertRaisesRegex(midi.RoutingError, "ports changed"):
                 midi.main(["route", "--apply"])

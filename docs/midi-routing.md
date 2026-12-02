@@ -113,8 +113,9 @@ on the Launchpad track. For direct Launchpad use, select
 `WayDAW Launchpad S` as the track input and enable **Track** for that input.
 
 The route check reports the Bome and Live subscriptions. The controller
-relay log shows when each physical device connects or disconnects. During
-the physical socket-swap test, both USB sockets and both hardware ALSA
+relay log shows when each physical device connects or disconnects. A relay
+session requires a verified session-owned relay before changing MIDI routes.
+During the physical socket-swap test, both USB sockets and both hardware ALSA
 addresses changed while the Live and Bome subscriptions stayed in place.
 Live recorded fresh volume, pan, and mute automation from the XL and a new
 Launchpad note through Bome.

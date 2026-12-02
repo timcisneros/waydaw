@@ -220,7 +220,17 @@ def select_session_ports(ports, app, runtime):
     receipt = runtime / "controller-relay.state"
     try:
         owner = receipt.read_text().splitlines()
-    except FileNotFoundError:
+    except FileNotFoundError as error:
+        # This session may have started with the relay even if its ownership
+        # record is gone. Reconnecting must preserve the selected input mode.
+        directory = Path(app["session"][4]).parent
+        relay_files = {"controller-relay.ready", "controller-relay.result", "controller-relay.log"}
+        try:
+            used_relay = any(entry.name in relay_files for entry in directory.iterdir())
+        except OSError as log_error:
+            raise RoutingError("Cannot verify the session's MIDI input mode") from log_error
+        if used_relay:
+            raise RoutingError("The WayDAW controller relay ownership record is missing") from error
         return selected
     if len(owner) != 3 or owner[2] != "process-group-v1":
         raise RoutingError("The WayDAW controller relay is unavailable")
