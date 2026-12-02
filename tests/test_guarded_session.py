@@ -2052,6 +2052,52 @@ fi
                 self.assertIn("session=stopped", self.run_command("status").stdout)
                 self.assertNotIn(f"wineserver:{self.prefix}:", self.event_text())
 
+    def test_fl_studio_bounds_wine_helpers_that_ignore_term(self):
+        self.make_fl_studio_fixture()
+        # Exercise GNU timeout and signal escalation with short deadlines.
+        self.script(self.fake / "timeout", '''
+options=()
+if [[ "$1" == --kill-after=1 ]]; then
+    options=(--kill-after=0.2)
+    shift
+fi
+shift
+exec /usr/bin/timeout "${options[@]}" 0.2 "$@"
+''')
+        self.script(self.fake / "wineserver", '''
+if [[ "${TEST_WINE_STUCK:-}" == startup ]] || grep -q '^wine:' "$TEST_EVENTS" 2>/dev/null; then
+    trap '' TERM
+    printf 'stuck:%s\\n' "$1" >> "$TEST_EVENTS"
+    while [[ ! -e "$TEST_STOP" ]]; do sleep .05; done
+fi
+''')
+        runtime = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw"
+        receipt = runtime / "fl-studio.state"
+        launch = self.start_command("fl-studio", env={"TEST_WINE_STUCK": "startup"})
+        output, _ = launch.communicate(timeout=4)
+        self.assertEqual(launch.returncode, 1, output)
+        self.assertIn("Close applications in the FL Studio prefix", output)
+        self.assertEqual(self.event_text(), "stuck:-w\n")
+        self.assertFalse(receipt.exists())
+
+        self.events.unlink()
+        launch = self.start_command("fl-studio")
+        output, _ = launch.communicate(timeout=5)
+        self.assertEqual(launch.returncode, 1, output)
+        self.assertIn("FL Studio cleanup failed", self.session_log_text())
+        self.assertEqual([line for line in self.event_text().splitlines() if line.startswith("stuck:")],
+                         ["stuck:-w", "stuck:-k", "stuck:-w"])
+        self.assertIn("session=recovery-required", self.run_command("status").stdout)
+        with (runtime / "session.lock").open("r") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.assertFalse(self.fixture_processes())
+
+        self.stop.touch()
+        stopped = self.run_command("stop")
+        self.assertEqual(stopped.returncode, 0, stopped.stdout)
+        self.assertFalse(receipt.exists())
+        self.assertIn("session=stopped", self.run_command("status").stdout)
+
     def test_fl_studio_menu_can_be_removed_separately(self):
         result = self.run_command(executable="install-waydaw-desktop")
         self.assertEqual(result.returncode, 0, result.stdout)
