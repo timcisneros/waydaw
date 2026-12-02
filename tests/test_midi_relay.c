@@ -4,7 +4,11 @@
 #define snd_seq_event_input mock_event_input
 #define snd_seq_event_input_pending mock_input_pending
 #define poll mock_poll
+#define clock_gettime mock_clock_gettime
+#define nanosleep mock_nanosleep
 #include "../compat/waydaw-midi/relay.c"
+#undef nanosleep
+#undef clock_gettime
 #undef poll
 #undef snd_seq_event_input_pending
 #undef snd_seq_event_input
@@ -13,6 +17,7 @@
 #include <assert.h>
 
 static bool drop_next;
+static bool drop_all;
 static unsigned int delivered;
 static snd_seq_event_t output[130];
 static const int *input_results;
@@ -21,6 +26,22 @@ static snd_seq_event_t input_event;
 static bool kernel_ready;
 static unsigned int polls;
 static int poll_timeout;
+static long long fixture_ms;
+
+int mock_clock_gettime(clockid_t clock, struct timespec *now)
+{
+    assert(clock == CLOCK_MONOTONIC);
+    now->tv_sec = fixture_ms / 1000;
+    now->tv_nsec = fixture_ms % 1000 * 1000000L;
+    return 0;
+}
+
+int mock_nanosleep(const struct timespec *delay, struct timespec *remaining)
+{
+    (void)remaining;
+    fixture_ms += delay->tv_sec * 1000LL + delay->tv_nsec / 1000000;
+    return 0;
+}
 
 int mock_input_pending(snd_seq_t *seq, int fetch_sequencer)
 {
@@ -54,7 +75,7 @@ int mock_event_input(snd_seq_t *seq, snd_seq_event_t **event)
 int mock_output_direct(snd_seq_t *seq, snd_seq_event_t *event)
 {
     (void)seq;
-    if (drop_next) {
+    if (drop_next || drop_all) {
         drop_next = false;
         return -EAGAIN;
     }
@@ -151,6 +172,41 @@ static void test_buffered_input_after_full_batch(void)
     assert(polls == 2 && poll_timeout == 0);
 }
 
+static void test_shutdown_releases(void)
+{
+    struct controller controllers[] = {
+        { .name = "First fixture", .output = 1, .connected = true },
+        { .name = "Second fixture", .output = 2, .connected = true },
+    };
+    delivered = 0;
+    send_note(&controllers[0], SND_SEQ_EVENT_NOTEON, 64);
+    send_note(&controllers[1], SND_SEQ_EVENT_NOTEON, 65);
+    request_stop(SIGTERM);
+    const int queued_input[] = { 1 };
+    input_results = queued_input;
+    input_count = 1;
+    assert(drain_input(NULL, 3, controllers, 2) == 0 && input_count == 1);
+    input_count = 0;
+
+    drop_next = true;
+    release_on_shutdown(NULL, controllers, 2);
+    assert(delivered == 4);
+    expect_note(2, SND_SEQ_EVENT_NOTEOFF, 0);
+    expect_note(3, SND_SEQ_EVENT_NOTEOFF, 0);
+    assert(output[2].source.port == 2 && output[3].source.port == 1);
+    assert(!controllers[0].notes[1][61].held && !controllers[1].notes[1][61].held);
+    stop_signal = 0;
+
+    delivered = 0;
+    send_note(&controllers[0], SND_SEQ_EVENT_NOTEON, 64);
+    drop_all = true;
+    long long started = milliseconds();
+    release_on_shutdown(NULL, controllers, 2);
+    drop_all = false;
+    assert(delivered == 1 && milliseconds() - started == 500);
+    assert(controllers[0].notes[1][61].release_type == SND_SEQ_EVENT_NOTEOFF);
+}
+
 int main(void)
 {
     struct controller controller = { .name = "Fixture", .connected = true };
@@ -207,6 +263,7 @@ int main(void)
     assert(delivered == 1 && !controller.notes[1][61].held);
     test_input_overflow();
     test_buffered_input_after_full_batch();
-    puts("MIDI relay note delivery, retry, overflow, and buffered input checks passed.");
+    test_shutdown_releases();
+    puts("MIDI relay note delivery, retry, overflow, buffered input, and shutdown checks passed.");
     return 0;
 }

@@ -2,6 +2,7 @@
 #include <alsa/asoundlib.h>
 #include <errno.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
@@ -21,6 +22,13 @@ struct controller {
     snd_seq_addr_t source;
     struct note_state notes[16][128];
 };
+
+static volatile sig_atomic_t stop_signal;
+
+static void request_stop(int signal_number)
+{
+    stop_signal = signal_number;
+}
 
 static bool usb_property(int card, const char *property, const char *expected)
 {
@@ -88,17 +96,21 @@ static void relay_event(snd_seq_t *seq, struct controller *controller, snd_seq_e
     }
 }
 
-static void release_notes(snd_seq_t *seq, struct controller *controller, bool release_held)
+static bool release_notes(snd_seq_t *seq, struct controller *controller, bool release_held)
 {
+    bool pending = false;
     for (int channel = 0; channel < 16; ++channel) {
         for (int key = 0; key < 128; ++key) {
             struct note_state *note = &controller->notes[channel][key];
             if (release_held && note->held && !note->release_type)
                 note->release_type = SND_SEQ_EVENT_NOTEOFF;
-            if (note->release_type)
+            if (note->release_type) {
                 retry_release(seq, controller, channel, key);
+                pending |= note->release_type != 0;
+            }
         }
     }
+    return pending;
 }
 
 static bool subscribed(snd_seq_t *seq, int input, snd_seq_addr_t source)
@@ -154,7 +166,7 @@ static void follow(snd_seq_t *seq, int input, struct controller *controller)
 
 static int drain_input(snd_seq_t *seq, int input, struct controller *controllers, size_t count)
 {
-    for (int read = 0; read < 128; ++read) {
+    for (int read = 0; read < 128 && !stop_signal; ++read) {
         snd_seq_event_t *event;
         int result = snd_seq_event_input(seq, &event);
         if (result == -EINTR)
@@ -190,6 +202,25 @@ static long long milliseconds(void)
     return 1000LL * now.tv_sec + now.tv_nsec / 1000000;
 }
 
+static void release_on_shutdown(snd_seq_t *seq, struct controller *controllers, size_t count)
+{
+    // Leave headroom for the supervisor's two-second graceful stop.
+    long long deadline = milliseconds() + 500;
+    do {
+        bool pending = false;
+        for (size_t i = 0; i < count; ++i)
+            pending |= release_notes(seq, &controllers[i], true);
+        if (!pending)
+            return;
+        long long remaining = deadline - milliseconds();
+        if (remaining <= 0)
+            break;
+        const struct timespec delay = { .tv_nsec = (remaining < 20 ? remaining : 20) * 1000000L };
+        nanosleep(&delay, NULL);
+    } while (milliseconds() < deadline);
+    fputs("MIDI note releases still pending at relay shutdown.\n", stderr);
+}
+
 static int wait_for_input(snd_seq_t *seq, struct pollfd *input, long long scan_due)
 {
     // ALSA may already have fetched events from the sequencer file descriptor.
@@ -208,6 +239,13 @@ static int wait_for_input(snd_seq_t *seq, struct pollfd *input, long long scan_d
 int main(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
+    struct sigaction signals = { .sa_handler = request_stop };
+    sigemptyset(&signals.sa_mask);
+    if (sigaction(SIGTERM, &signals, NULL) < 0 || sigaction(SIGINT, &signals, NULL) < 0 ||
+        sigaction(SIGHUP, &signals, NULL) < 0) {
+        perror("Could not register MIDI relay stop handlers");
+        return 1;
+    }
     snd_seq_t *seq;
     int result = snd_seq_open(&seq, "default", SND_SEQ_OPEN_DUPLEX, SND_SEQ_NONBLOCK);
     if (result < 0) {
@@ -218,41 +256,47 @@ int main(void)
         { .name = "Launchpad S", .product = "0020" },
         { .name = "Launch Control XL", .product = "0061" },
     };
+    size_t count = sizeof(controllers) / sizeof(*controllers);
+    int status = 1;
     if (snd_seq_set_client_name(seq, "WayDAW Controllers") < 0)
-        goto failed;
-    for (size_t i = 0; i < sizeof(controllers) / sizeof(*controllers); ++i) {
+        goto done;
+    for (size_t i = 0; i < count; ++i) {
         char name[40];
         snprintf(name, sizeof(name), "WayDAW %s", controllers[i].name);
         controllers[i].output = snd_seq_create_simple_port(seq, name,
             SND_SEQ_PORT_CAP_READ | SND_SEQ_PORT_CAP_SUBS_READ,
             SND_SEQ_PORT_TYPE_MIDI_GENERIC | SND_SEQ_PORT_TYPE_APPLICATION);
         if (controllers[i].output < 0)
-            goto failed;
+            goto done;
     }
     int input = snd_seq_create_simple_port(seq, "Controller input",
         SND_SEQ_PORT_CAP_WRITE | SND_SEQ_PORT_CAP_NO_EXPORT, SND_SEQ_PORT_TYPE_APPLICATION);
     struct pollfd poll_input = { 0 };
     if (input < 0 || snd_seq_poll_descriptors(seq, &poll_input, 1, POLLIN) != 1)
-        goto failed;
+        goto done;
     puts("controller_relay=ready");
 
     long long next_scan = 0;
-    for (;;) {
+    while (!stop_signal) {
         long long now = milliseconds();
         if (now >= next_scan) {
-            for (size_t i = 0; i < sizeof(controllers) / sizeof(*controllers); ++i)
+            for (size_t i = 0; i < count; ++i)
                 follow(seq, input, &controllers[i]);
             next_scan = now + 300;
         }
         result = wait_for_input(seq, &poll_input, next_scan);
         if (result < 0)
-            goto failed;
-        if (result > 0 && drain_input(seq, input, controllers, sizeof(controllers) / sizeof(*controllers)) < 0)
-            goto failed;
+            break;
+        if (result > 0 && drain_input(seq, input, controllers, count) < 0)
+            break;
     }
+    release_on_shutdown(seq, controllers, count);
+    if (stop_signal)
+        status = 128 + stop_signal;
 
-failed:
+done:
     snd_seq_close(seq);
-    fputs("The WayDAW MIDI relay could not keep its ALSA ports open.\n", stderr);
-    return 1;
+    if (status == 1)
+        fputs("The WayDAW MIDI relay could not keep its ALSA ports open.\n", stderr);
+    return status;
 }
