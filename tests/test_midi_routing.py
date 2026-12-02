@@ -281,6 +281,14 @@ client 180: 'Launch Control XL' [type=user,pid=8800]
 
 
 class MidiCommandTests(unittest.TestCase):
+    def setUp(self):
+        runtime = tempfile.TemporaryDirectory()
+        self.addCleanup(runtime.cleanup)
+        environment = patch.dict(os.environ, XDG_RUNTIME_DIR=runtime.name,
+                                 WAYDAW_LAUNCHPAD_PORT="", WAYDAW_MIDI_BUS_PORT="")
+        environment.start()
+        self.addCleanup(environment.stop)
+
     def test_reconnect_apply_resubscribes_then_verifies_the_full_route(self):
         ports, _ = midi.parse_ports(INVENTORY)
         links = {("128:1", "14:0"), ("14:0", "129:0")}
