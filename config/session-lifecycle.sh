@@ -48,6 +48,21 @@ waydaw_worker_running() {
     waydaw_same_process "${owner[0]}" "${owner[1]}" "${owner[0]}"
 }
 
+waydaw_worker_exit_code() {
+  local value
+  if [[ ! -f "$1" || ! -r "$1" ]]; then
+    printf '1\n'
+    return 0
+  fi
+  value="$(cat -- "$1" 2>/dev/null)" || value=1
+  if [[ "$value" =~ ^[0-9]{1,3}$ ]] && (( 10#$value <= 255 )); then
+    printf '%s\n' "$((10#$value))"
+  else
+    # A missing or malformed result is a monitoring failure, never success.
+    printf '1\n'
+  fi
+}
+
 waydaw_wait_process_exit() {
   local pid="$1" birth="$2" deadline=$((SECONDS + $3))
   while waydaw_same_process "$pid" "$birth"; do

@@ -986,6 +986,8 @@ trap release TERM
         os.killpg(owner, signal.SIGKILL)
         self.wait_for(lambda: self.process_birth(owner) is None, process)
         self.assertFalse((log_dir / "controller-relay.result").exists())
+        self.wait_for(lambda: "notification:" in self.event_text(), process)
+        self.assertIn("no verified process owner or exit result", self.session_log_text())
         for receipt_present in (True, False):
             with self.subTest(receipt_present=receipt_present):
                 if not receipt_present:
@@ -996,6 +998,38 @@ trap release TERM
                 self.assertIsNone(process.poll())
         stopped = self.run_command("stop")
         self.assertEqual(stopped.returncode, 0, stopped.stdout)
+        process.communicate(timeout=5)
+        self.assertEqual(process.returncode, 143)
+        self.assertEqual(self.event_text().count("notification:"), 1)
+
+    def test_controller_relay_exit_warns_once_and_leaves_live_open(self):
+        gate = self.home / "relay-exit"
+        self.env["TEST_RELAY_EXIT"] = str(gate)
+        self.enable_controller_relay("")
+        relay = self.root / ".local-tools/waydaw-midi/relay"
+        self.script(relay, '''
+echo controller_relay=ready
+while [[ ! -e "$TEST_RELAY_EXIT" ]]; do sleep .03; done
+exit 23
+''')
+        for live_exit, expected in (("0", 1), ("17", 17)):
+            with self.subTest(live_exit=live_exit):
+                for marker in (self.events, self.stop, gate):
+                    marker.unlink(missing_ok=True)
+                process = self.launch(TEST_WINE_HOLD="1", TEST_WINE_FINAL_EXIT=live_exit)
+                self.wait_for(lambda: "wine:" in self.event_text(), process)
+                gate.touch()
+                self.wait_for(lambda: "notification:" in self.event_text(), process)
+                self.assertIn("MIDI controller relay exited unexpectedly (exit=23)", self.session_log_text())
+                self.assertIn("Live remains open so you can save", self.event_text())
+                self.assertIn("controller_relay=failed", self.run_command("status").stdout)
+                self.assertIsNone(process.poll())
+                self.assertNotIn("wineserver:", self.event_text())
+                self.stop.touch()
+                process.communicate(timeout=5)
+                self.assertEqual(process.returncode, expected)
+                self.assertEqual(self.event_text().count("notification:"), 1)
+                self.assertIn("session=stopped", self.run_command("status").stdout)
 
     def test_bome_preflight_and_launcher_accept_same_alternate_filename(self):
         directory = self.prefix / "drive_c/Program Files/Bome MIDI Translator Pro"

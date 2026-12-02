@@ -52,21 +52,6 @@ waydaw_bome_executable() {
   printf '%s\n' "$candidate"
 }
 
-waydaw_bome_exit_code() {
-  local value
-  if [[ ! -f "$1" || ! -r "$1" ]]; then
-    printf '1\n'
-    return 0
-  fi
-  value="$(cat -- "$1" 2>/dev/null)" || value=1
-  if [[ "$value" =~ ^[0-9]{1,3}$ ]] && (( 10#$value <= 255 )); then
-    printf '%s\n' "$((10#$value))"
-  else
-    # A missing or malformed result is a monitoring failure, never success.
-    printf '1\n'
-  fi
-}
-
 waydaw_bome_status_code() {
   local log_file="$1" receipt="$2" directory result_file path owner_running=0 ready
   # Legacy session records have no log path. Never guess from another session.
@@ -75,7 +60,7 @@ waydaw_bome_status_code() {
   result_file="$directory/bome.result"
   for path in "$directory/bome.exit" "$result_file"; do
     if [[ -e "$path" || -L "$path" ]]; then
-      waydaw_bome_exit_code "$path"
+      waydaw_worker_exit_code "$path"
       return 0
     fi
   done
@@ -95,7 +80,7 @@ waydaw_bome_status_code() {
   # Completion publishes the result before the waiting receipt. Re-read after
   # checking ownership to include a result published during this inspection.
   if [[ -e "$result_file" || -L "$result_file" ]]; then
-    waydaw_bome_exit_code "$result_file"
+    waydaw_worker_exit_code "$result_file"
   elif [[ "$owner_running" == 0 ]]; then
     printf '1\n'
   fi

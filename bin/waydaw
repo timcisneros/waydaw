@@ -349,15 +349,24 @@ wait_worker_result() {
 
 service_session() {
   check_bome_runtime
+  check_controller_relay_runtime
   [[ ! -f "$ableton_file" ]] || waydaw_maintain_midi_routes "$ROOT_DIR" "$midi_mode" "$with_bome" "$controller_relay_enabled"
   check_authorization_requests
+}
+
+notify_runtime_failure() {
+  if command -v notify-send >/dev/null; then
+    # A notification client must not retain the lock or block Stop.
+    timeout --kill-after=1 3 notify-send --app-name=WayDAW --urgency=critical \
+      "$1" "$2" 9>&- </dev/null >/dev/null 2>&1 || true
+  fi
 }
 
 check_bome_runtime() {
   local message temporary
   [[ "$with_bome" == 1 && -z "$bome_runtime_exit" ]] || return 0
   if [[ -f "$log_dir/bome.result" ]]; then
-    bome_runtime_exit="$(waydaw_bome_exit_code "$log_dir/bome.result")"
+    bome_runtime_exit="$(waydaw_worker_exit_code "$log_dir/bome.result")"
     message="Bome exited with code $bome_runtime_exit. MIDI translation is unavailable. Ableton remains open; save your work before restarting the full session."
   elif (( SECONDS >= bome_owner_check )); then
     # Check identity once per second; result-file polling stays inexpensive.
@@ -381,11 +390,32 @@ check_bome_runtime() {
     return 0
   fi
   printf 'ERROR: %s See %s/logs/bome.log\n' "$message" "$ROOT_DIR" >&2 || true
-  if command -v notify-send >/dev/null; then
-    # Do not let a notification client retain the session lock or block Stop.
-    timeout --kill-after=1 3 notify-send --app-name=WayDAW --urgency=critical \
-      'WayDAW: Bome stopped' "$message" 9>&- </dev/null >/dev/null 2>&1 || true
+  notify_runtime_failure 'WayDAW: Bome stopped' "$message"
+  return 0
+}
+
+check_controller_relay_runtime() {
+  local closing="${1:-0}" message title="" result_file="$log_dir/controller-relay.result"
+  [[ "$controller_relay_enabled" == 1 && "$controller_relay_runtime_failed" == 0 ]] || return 0
+  # Check once more on Live exit so a late relay failure still reaches the log.
+  if [[ "$closing" == 0 ]]; then
+    (( SECONDS >= controller_relay_check )) || return 0
+    controller_relay_check=$((SECONDS + 1))
   fi
+  waydaw_controller_relay_failed "$log_dir/session.log" "$runtime_dir/controller-relay.state" || return 0
+  controller_relay_runtime_failed=1
+  if [[ -e "$result_file" || -L "$result_file" ]]; then
+    message="The MIDI controller relay exited unexpectedly (exit=$(waydaw_worker_exit_code "$result_file"))."
+  else
+    message='The MIDI controller relay has no verified process owner or exit result.'
+  fi
+  message+=" Controller input through the relay is unavailable. See $relay_log."
+  if [[ "$closing" == 0 && ! -f "$log_dir/ableton.result" ]]; then
+    message+=' Live remains open so you can save before restarting WayDAW.'
+    title='WayDAW: MIDI controller relay stopped'
+  fi
+  printf 'ERROR: %s\n' "$message" >&2 || true
+  [[ -z "$title" ]] || notify_runtime_failure "$title" "$message"
   return 0
 }
 
@@ -444,6 +474,8 @@ if [[ "$with_bome" == 1 ]]; then
 fi
 bome_runtime_exit=""
 bome_owner_check=$SECONDS
+controller_relay_runtime_failed=0
+controller_relay_check=$SECONDS
 printf 'Starting guarded Ableton session; close Ableton normally to save your work.\n'
 if [[ "$recording_enabled" == 1 ]]; then
   launch_worker ableton env PIPEWIRE_LATENCY=1024/48000 pw-jack "$ROOT_DIR/bin/ableton" "$@"
@@ -462,8 +494,12 @@ else
 fi
 result=0
 wait_worker_result ableton "$worker_pid" || result=$?
+check_controller_relay_runtime 1
 if [[ -n "$bome_runtime_exit" && "$bome_runtime_exit" != 0 ]]; then
   printf 'ERROR: Bome failed during this session (exit=%s); inspect %s/logs/bome.log.\n' "$bome_runtime_exit" "$ROOT_DIR" >&2 || true
   [[ "$result" != 0 ]] || result="$bome_runtime_exit"
+fi
+if [[ "$controller_relay_runtime_failed" == 1 && "$result" == 0 ]]; then
+  result=1
 fi
 exit "$result"
