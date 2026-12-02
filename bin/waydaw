@@ -297,7 +297,13 @@ cleanup() {
   exec >>"$log_dir/session.log" 2>&1
   # Publish cancellation first: even a child not yet scheduled cannot exec.
   touch "$cancelled"
-  if [[ -n "$recording_setup_pid" ]]; then wait "$recording_setup_pid" || true; fi
+  if [[ -n "$recording_setup_pid" ]]; then
+    # A caught signal can interrupt Bash's wait. Reap the setup helper before
+    # demoting or restoring its settings. This builtin starts no new processes.
+    trap '' INT TERM HUP PIPE
+    wait "$recording_setup_pid" || true
+    waydaw_protect_cleanup
+  fi
   if has_recording_settings; then recording_settings demote || cleanup_result=1; fi
   stop_workers || cleanup_result=1
   waydaw_cancel_authorization "$log_dir" || cleanup_result=1

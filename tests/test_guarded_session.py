@@ -762,6 +762,56 @@ elif action == "restore":
         self.assertIn("session=stopped", recovered.stdout)
         self.assertIn("--detailederror WineASIO could not open the audio output", self.event_text())
 
+    def test_repeated_stop_waits_for_recording_profile_setup(self):
+        profile = Path(self.env["XDG_CONFIG_HOME"]) / "waydaw/recording-profile.json"
+        profile.parent.mkdir(parents=True)
+        profile.write_text("{}")
+        release = self.home / "recording-setup-release"
+        self.env["TEST_SETUP_RELEASE"] = str(release)
+        self.releases.add(release)
+        (self.root / "config/recording_profile.py").write_text('''
+import os
+from pathlib import Path
+import sys
+import time
+
+action, runtime = sys.argv[1:3]
+receipt = Path(runtime) / "recording-lease.json"
+
+def event(name):
+    with Path(os.environ["TEST_EVENTS"]).open("a") as out:
+        out.write("recording:" + name + "\\n")
+
+event(action)
+if action == "acquire":
+    receipt.touch()
+elif action == "activate":
+    release = Path(os.environ["TEST_SETUP_RELEASE"])
+    while not release.exists():
+        time.sleep(.02)
+    event("activation-finished")
+elif action == "restore":
+    receipt.unlink()
+''')
+        launch = self.launch(TEST_WINE_HOLD="1")
+        self.wait_for(lambda: "recording:activate" in self.event_text(), launch)
+        state = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw/session.state"
+        log_dir = Path(state.read_text().splitlines()[4]).parent
+        stop = self.start_command("stop")
+        self.wait_for((log_dir / "cancelled").exists, launch)
+        for _ in range(3):
+            launch.send_signal(signal.SIGTERM)
+            time.sleep(.03)
+        release.touch()
+        output, _ = stop.communicate(timeout=6)
+        self.assertEqual(stop.returncode, 0, output)
+        launch.communicate(timeout=5)
+        self.assertEqual(launch.returncode, 143)
+        steps = [line for line in self.event_text().splitlines() if line.startswith("recording:")]
+        self.assertEqual(steps, ["recording:acquire", "recording:activate", "recording:activation-finished",
+                                 "recording:demote", "recording:restore"])
+        self.assertIn("session=stopped", self.run_command("status").stdout)
+
     def test_local_pipewire_configuration_reaches_the_child(self):
         self.env.pop("PIPEWIRE_CONFIG_DIR", None)
         profile = Path(self.env["XDG_CONFIG_HOME"]) / "waydaw/pipewire"
