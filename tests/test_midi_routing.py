@@ -129,6 +129,21 @@ client 129: 'WINE midi driver' [type=user,pid=4200]
                 midi.reconnect_input(self.selected, {"inputs": inputs, "outputs": ["128:1"]},
                                      dict(project, output_connected=output))
 
+    def test_bome_route_uses_the_stable_launchpad_input_without_physical_hardware(self):
+        selected = dict(self.selected, launchpad=None, launchpad_input="132:0")
+        bome = {"inputs": ["128:0"], "outputs": ["128:1"]}
+        links = {("132:0", "128:0"), ("128:1", "14:0"), ("14:0", "129:0")}
+        self.assertTrue(all(midi.project_connections(selected, bome, links).values()))
+        self.assertEqual(midi.changes(selected, links, "bome"), [])
+
+    def test_stable_launchpad_removes_a_physical_bypass_to_live(self):
+        selected = dict(self.selected, launchpad_input="132:0")
+        links = {("20:0", "129:0"), ("132:0", "129:0"), ("14:0", "129:0")}
+        self.assertEqual(midi.changes(selected, links, "bome"),
+                         [("disconnect", "132:0", "129:0"), ("disconnect", "20:0", "129:0")])
+        self.assertEqual(midi.changes(selected, links, "direct"),
+                         [("disconnect", "14:0", "129:0"), ("disconnect", "20:0", "129:0")])
+
 
 class MidiOwnershipTests(unittest.TestCase):
     def setUp(self):
@@ -183,6 +198,86 @@ class MidiOwnershipTests(unittest.TestCase):
         (self.proc / "4200/environ").write_bytes(b"WINEPREFIX=/other/prefix")
         with self.assertRaisesRegex(midi.RoutingError, "one running"):
             midi.guarded_application(self.root, self.runtime, proc_root=self.proc)
+
+    def test_selects_the_stable_input_only_from_the_guarded_relay_group(self):
+        ports, _ = midi.parse_ports(INVENTORY + """client 132: 'WayDAW Controllers' [type=user,pid=5011]
+    0 'WayDAW Launchpad S'
+client 134: 'WayDAW Controllers' [type=user,pid=5070]
+    0 'WayDAW Launchpad S'
+""")
+        (self.runtime / "controller-relay.state").write_text("5010\n10\nprocess-group-v1\n")
+        with patch.object(midi, "process", side_effect=lambda pid, root: (10, 5010 if pid != 5070 else 5070)):
+            selected = midi.select_session_ports(ports, {"pid": 4200}, self.runtime)
+        self.assertEqual(selected["launchpad"], "20:0")
+        self.assertEqual(selected["launchpad_input"], "132:0")
+
+
+class LaunchControlReconnectTests(unittest.TestCase):
+    def setUp(self):
+        self.app = {"pid": 4200, "birth": 120}
+        self.route = {"owner": [4200, 120], "address": "28:0", "destination": "129:0",
+                      "usb_path": "/sys/devices/controller"}
+        self.connected = {"route": self.route, "disconnected": False}
+        self.disconnected = {"route": self.route, "disconnected": True}
+        self.baseline = {("20:0", "128:0"), ("128:1", "14:0"), ("14:0", "129:0")}
+
+    def test_only_the_verified_usb_main_port_is_selected(self):
+        ports, _ = midi.parse_ports(INVENTORY + """client 28: 'Launch Control XL' [type=kernel,card=3]
+    0 'Launch Control XL Launch Contro'
+    1 'Launch Control XL HUI'
+client 180: 'Launch Control XL' [type=user,pid=8800]
+    0 'Launch Control XL Launch Contro'
+""")
+        with tempfile.TemporaryDirectory() as temporary:
+            sysfs = Path(temporary)
+            usb = sysfs / "usb"
+            interface = usb / "interface"
+            interface.mkdir(parents=True)
+            (usb / "idVendor").write_text("1235\n")
+            (usb / "idProduct").write_text("0061\n")
+            (sysfs / "card3").mkdir()
+            (sysfs / "card3/device").symlink_to(interface)
+            self.assertEqual(midi.launch_control_input(ports, sysfs),
+                             {"address": "28:0", "usb_path": str(usb)})
+            (usb / "idProduct").write_text("0020\n")
+            with self.assertRaisesRegex(midi.RoutingError, "USB identity"):
+                midi.launch_control_input(ports, sysfs)
+
+    def test_observe_connected_port_then_physical_disappearance(self):
+        with patch.object(midi, "guarded_application", return_value=self.app), \
+             patch.object(midi, "ableton_input", return_value="129:0"), \
+             patch.object(midi, "snapshot", side_effect=[({}, self.baseline | {("28:0", "129:0")}),
+                                                        ({}, self.baseline)]), \
+             patch.object(midi, "launch_control_route", side_effect=[self.route, None]), \
+             patch.object(midi.subprocess, "run") as run:
+            self.assertEqual(midi.maintain_launch_control(ROOT, ROOT, None), ("ready", self.connected))
+            self.assertEqual(midi.maintain_launch_control(ROOT, ROOT, self.connected),
+                             ("disconnected", self.disconnected))
+            run.assert_not_called()
+
+    def test_reconnect_restores_only_the_original_live_subscription(self):
+        with patch.object(midi, "guarded_application", return_value=self.app), \
+             patch.object(midi, "snapshot", side_effect=[({}, self.baseline), ({}, self.baseline),
+                                                        ({}, self.baseline | {("28:0", "129:0")})]), \
+             patch.object(midi, "launch_control_route", return_value=self.route), \
+             patch.object(midi.subprocess, "run") as run:
+            self.assertEqual(midi.maintain_launch_control(ROOT, ROOT, self.disconnected),
+                             ("restored", self.connected))
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0], ["aconnect", "28:0", "129:0"])
+
+    def test_reconnect_refuses_unobserved_disconnect_and_changed_endpoints(self):
+        with patch.object(midi, "guarded_application", return_value=self.app), \
+             patch.object(midi, "snapshot", return_value=({}, self.baseline)), \
+             patch.object(midi, "launch_control_route", return_value=self.route) as route, \
+             patch.object(midi.subprocess, "run") as run:
+            self.assertEqual(midi.maintain_launch_control(ROOT, ROOT, self.connected), ("waiting", self.connected))
+            for change in ({"address": "32:0"}, {"usb_path": "/sys/devices/other"}, {"owner": [4200, 121]},
+                           {"destination": "132:0"}):
+                route.return_value = {**self.route, **change}
+                self.assertEqual(midi.maintain_launch_control(ROOT, ROOT, self.disconnected),
+                                 ("restart_required", self.disconnected))
+            run.assert_not_called()
 
 
 class MidiCommandTests(unittest.TestCase):

@@ -1,4 +1,4 @@
-# Launchpad S and Bome routing
+# Hardware MIDI routing
 
 The validated path uses ALSA sequencer ports:
 
@@ -69,6 +69,81 @@ default, skipped for Ableton-only sessions, and can be disabled explicitly with
 `WAYDAW_MIDI_ROUTE=off` (or an empty value). It runs inside the existing
 supervisor; there is no additional background service or boot configuration.
 Allow startup to finish and check the route before playing or recording.
+
+## Launch Control XL alongside the Launchpad
+
+### Changing USB sockets during a session
+
+WayDAW can keep fixed ALSA sender ports for the supported Launchpad S
+(`1235:0020`) and Launch Control XL (`1235:0061`). The relay runs in the
+guarded session and follows each USB device as it receives a new ALSA address.
+It exposes both names before Wine starts and keeps them available while the
+physical devices are unplugged. The main XL MIDI port is the one relayed.
+
+With WayDAW closed, build the relay using your distribution's ALSA
+development headers and enable it in your local configuration.
+
+```sh
+./compat/waydaw-midi/build.sh
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/waydaw"
+mkdir -p "$config_dir"
+touch "$config_dir/controller-relay"
+```
+
+In Live, enable **Remote** on `WayDAW Launch Control XL`. Switch off
+**Track** and **Remote** on the direct physical XL input to avoid receiving
+each message twice. For **Start with Bome**, configure the Launchpad input in
+your Bome project as `WayDAW Launchpad S`. Keep its output on
+`Midi Through Port-0`. Enable **Track** for MIDI Through in Live and select it
+on the Launchpad track. For direct Launchpad use, select
+`WayDAW Launchpad S` as the track input and enable **Track** for that input.
+
+The route check reports the Bome and Live subscriptions. The controller
+relay log shows when each physical device connects or disconnects. During
+the physical socket-swap test, both USB sockets and both hardware ALSA
+addresses changed while the Live and Bome subscriptions stayed in place.
+Live recorded fresh volume, pan, and mute automation from the XL and a new
+Launchpad note through Bome.
+
+If you remove the relay configuration flag, select the original hardware
+inputs in Live and in your Bome project at the next start.
+
+### Direct XL input and same-socket reconnect
+
+Connect both controllers before opening WayDAW. Use **Start with Bome** for
+the Launchpad route. In Live's **Tempo & MIDI** settings, enable **Remote** on
+the Launch Control XL main input. Use that input for direct MIDI mappings and
+keep **Remote** off on the separate HUI input. On the Launchpad's MIDI track,
+select `Midi Through Port-0` as the track input.
+
+In a test Set, enter MIDI Map mode and assign an XL control to the selected
+mixer parameter. The tested template sent CC 13 from the leftmost fader for
+track 3 volume, CC 49 from the bottom-left knob for pan, and note 41 from the
+first button below the faders for track activation. These messages were on
+MIDI channel 1. Save the Set to keep the assignments.
+
+These commands enable automatic reconnection for the tested unit
+(USB ID `1235:0061`). Run them while WayDAW is closed.
+
+```sh
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/waydaw"
+mkdir -p "$config_dir"
+touch "$config_dir/launch-control-xl-reconnect"
+```
+
+After WayDAW verifies an existing direct connection, it watches for the XL
+to disappear and restores the main input when the same USB port and ALSA
+address return. Leave the XL unplugged for at least five seconds so the
+supervisor can observe the disconnect. Wait a few seconds after reconnecting
+before moving a control. If the session log reports `restart_required`, save
+and restart Live so Wine can enumerate the new address. Removing the marker
+disables the automatic repair. The XL and Launchpad have separate routes in
+this setup.
+
+On the tested desktop, the main XL input returned to the same Live session
+after a physical unplug and reconnect. Live recorded the fader, pan, and
+track activation changes and saved an additional Launchpad note through
+Bome. The three XL mappings also persisted through Save and reopen.
 
 ## Inspect and change routes manually
 

@@ -23,6 +23,10 @@ def parse_ports(text):
             pid = re.search(r"\bpid=(\d+)\b", header[3])
             client = {"client": int(header[1]), "client_name": header[2],
                       "pid": int(pid[1]) if pid else None}
+            if header[3].startswith("type=kernel,"):
+                card = re.search(r"\bcard=(\d+)\b", header[3])
+                if card:
+                    client["card"] = int(card[1])
             port = direction = None
             continue
         entry = re.match(r"^\s+(\d+)\s+'(.*)'\s*$", line)
@@ -125,10 +129,71 @@ def select_ports(ports, application_pid, environment):
                                   and p["name"].startswith("Midi Through Port-")
                                   and (environment.get("WAYDAW_MIDI_BUS_PORT") or p["name"] == "Midi Through Port-0")],
                       environment.get("WAYDAW_MIDI_BUS_PORT")),
-        "ableton": choose("ableton", [p for p in values if p["pid"] == application_pid
-                                      and p["client_name"].casefold() == "wine midi driver"
-                                      and p["name"] == "WINE ALSA Input"]),
+        "ableton": ableton_input(ports, application_pid),
     }
+
+
+def ableton_input(ports, pid):
+    return choose("ableton", [port for port in ports.values() if port["pid"] == pid
+                              and port["client_name"].casefold() == "wine midi driver"
+                              and port["name"] == "WINE ALSA Input"])
+
+
+def launch_control_input(ports, sound_root=Path("/sys/class/sound")):
+    candidates = [port for port in ports.values()
+                  if port["client_name"] == "Launch Control XL" and "card" in port
+                  and port["address"].endswith(":0")
+                  and port["name"].startswith("Launch Control XL Launch Contro")]
+    if not candidates:
+        return None
+    if len(candidates) != 1:
+        raise RoutingError("Launch Control XL main input is ambiguous")
+    source = candidates[0]
+    device = (sound_root / f"card{source['card']}" / "device").resolve(strict=True)
+    usb = next((path for path in (device, *device.parents)
+                if (path / "idVendor").is_file() and (path / "idProduct").is_file()), None)
+    if (usb is None or (usb / "idVendor").read_text().strip() != "1235"
+            or (usb / "idProduct").read_text().strip() != "0061"):
+        raise RoutingError("Launch Control XL USB identity could not be verified")
+    return {"address": source["address"], "usb_path": str(usb)}
+
+
+def launch_control_route(ports, app):
+    destination = ableton_input(ports, app["pid"])
+    source = launch_control_input(ports)
+    if destination is None or source is None:
+        return None
+    return {"owner": [app["pid"], app["birth"]], "destination": destination, **source}
+
+
+def maintain_launch_control(root, runtime, prior):
+    app = guarded_application(root, runtime)
+    ports, links = snapshot()
+    route = launch_control_route(ports, app)
+    if route is None:
+        if (prior is not None and prior["route"]["owner"] == [app["pid"], app["birth"]]
+                and prior["route"]["destination"] == ableton_input(ports, app["pid"])):
+            return "disconnected", {**prior, "disconnected": True}
+        return "waiting", None
+
+    source, destination = route["address"], route["destination"]
+    receipt = {"route": route, "disconnected": False}
+    if (source, destination) in links:
+        return "ready", receipt
+    if prior is None or not prior["disconnected"]:
+        return "waiting", prior
+    # Wine associates the input with the original ALSA sender address.
+    if prior["route"] != route:
+        return "restart_required", prior
+    current, _ = snapshot()
+    if guarded_application(root, runtime) != app or launch_control_route(current, app) != route:
+        raise RoutingError("Launch Control XL or Live changed before reconnect")
+    subprocess.run(["aconnect", source, destination], check=False, capture_output=True, timeout=2)
+    current, links = snapshot()
+    if (guarded_application(root, runtime) != app or launch_control_route(current, app) != route
+            or (source, destination) not in links):
+        raise RoutingError("Launch Control XL reconnect could not be verified")
+    return "restored", receipt
 
 
 def bome_ports(ports, application, proc_root=Path("/proc")):
@@ -150,8 +215,30 @@ def bome_ports(ports, application, proc_root=Path("/proc")):
     return {name: sorted(addresses) for name, addresses in result.items()}
 
 
+def select_session_ports(ports, app, runtime):
+    selected = select_ports(ports, app["pid"], os.environ)
+    receipt = runtime / "controller-relay.state"
+    try:
+        owner = receipt.read_text().splitlines()
+    except FileNotFoundError:
+        return selected
+    if len(owner) != 3 or owner[2] != "process-group-v1":
+        raise RoutingError("The WayDAW controller relay is unavailable")
+    group, birth = map(int, owner[:2])
+    if process(group, Path("/proc")) != (birth, group):
+        raise RoutingError("The controller relay owner changed")
+    inputs = [port for port in ports.values() if port["client_name"] == "WayDAW Controllers"
+              and port["name"] == "WayDAW Launchpad S" and port["pid"]]
+    owned = [port for port in inputs if process(port["pid"], Path("/proc"))[1] == group]
+    if len(owned) != 1:
+        raise RoutingError("Expected one session-owned Launchpad relay port")
+    selected["launchpad_input"] = owned[0]["address"]
+    return selected
+
+
 def project_connections(selected, bome, links):
-    return {"input_connected": any((selected["launchpad"], dst) in links for dst in bome["inputs"]),
+    source = selected.get("launchpad_input", selected["launchpad"])
+    return {"input_connected": any((source, dst) in links for dst in bome["inputs"]),
             "output_connected": any((src, selected["bus"]) in links for src in bome["outputs"])}
 
 
@@ -160,26 +247,28 @@ def reconnect_input(selected, bome, project):
     # port or replace the project's MIDI output selection.
     if project["input_connected"]:
         return []
-    if not project["output_connected"] or len(bome["inputs"]) != 1 or not selected["launchpad"]:
+    source = selected.get("launchpad_input", selected["launchpad"])
+    if not project["output_connected"] or len(bome["inputs"]) != 1 or not source:
         raise RoutingError("Cannot restore Bome input: expected one open input and its MIDI Through output")
-    return [("connect", selected["launchpad"], bome["inputs"][0])]
+    return [("connect", source, bome["inputs"][0])]
 
 
 def changes(selected, links, mode, clear=False, bome_outputs=()):
-    required = {"ableton"} if clear else {"ableton", "launchpad"}
+    input_key = "launchpad_input" if "launchpad_input" in selected else "launchpad"
+    required = {"ableton"} if clear else {"ableton", input_key}
     if not clear and mode == "bome":
         required.add("bus")
     missing = [name for name in sorted(required) if selected[name] is None]
     if missing:
         raise RoutingError("Required MIDI ports not found: " + ", ".join(missing))
+    sources = dict.fromkeys((selected["launchpad"], selected[input_key], selected["bus"]))
     if clear:
-        return [("disconnect", src, selected["ableton"]) for src in
-                (selected["launchpad"], selected["bus"])
+        return [("disconnect", src, selected["ableton"]) for src in sources
                 if src is not None and (src, selected["ableton"]) in links]
-    launchpad = (selected["launchpad"], selected["ableton"])
+    launchpad = (selected[input_key], selected["ableton"])
     translated = (selected["bus"], selected["ableton"])
     desired = {launchpad} if mode == "direct" else {translated}
-    remove = ({launchpad, translated} | {(src, selected["ableton"]) for src in bome_outputs}) - desired
+    remove = {(src, selected["ableton"]) for src in (*sources, *bome_outputs) if src} - desired
     # Establish translated output before removing an existing direct input.
     return [("connect", *pair) for pair in sorted(desired - links)] + [
         ("disconnect", *pair) for pair in sorted(remove & links)]
@@ -192,20 +281,27 @@ def snapshot():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("inspect", "check", "route", "clear"))
+    parser.add_argument("command", choices=("inspect", "check", "route", "clear", "maintain-xl"))
     parser.add_argument("--mode", choices=("direct", "bome"), default="bome")
     parser.add_argument("--apply", action="store_true", help="apply the displayed connections/disconnections")
     parser.add_argument("--reconnect", action="store_true",
                         help="restore a lost Launchpad subscription into Bome's already-open input")
+    parser.add_argument("--xl-state", default="null", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.reconnect and (args.command != "route" or args.mode != "bome"):
         parser.error("--reconnect requires route --mode bome")
     root = Path(__file__).resolve().parents[1]
     runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or os.environ.get("XDG_STATE_HOME")
                    or Path.home() / ".local/state") / "waydaw"
+    if args.command == "maintain-xl":
+        if not args.apply:
+            parser.error("maintain-xl requires --apply")
+        status, receipt = maintain_launch_control(root, runtime, json.loads(args.xl_state))
+        print(status, json.dumps(receipt, separators=(",", ":")), sep="\n")
+        return 0
     ports, links = snapshot()
     app = guarded_application(root, runtime)
-    selected = select_ports(ports, app["pid"], os.environ)
+    selected = select_session_ports(ports, app, runtime)
     bome = None
     bome_addresses = {"inputs": [], "outputs": []}
     needs_bome = args.command in {"check", "route"} and args.mode == "bome"
@@ -241,7 +337,7 @@ def main(argv=None):
             if bome is not None and guarded_application(root, runtime, "bome") != bome:
                 raise RoutingError("Bome session changed before MIDI routing")
             current_ports, _ = snapshot()
-            if select_ports(current_ports, app["pid"], os.environ) != selected:
+            if select_session_ports(current_ports, app, runtime) != selected:
                 raise RoutingError("MIDI ports changed before routing")
             if bome is not None and bome_ports(current_ports, bome) != bome_addresses:
                 raise RoutingError("Bome ports changed before routing")
@@ -252,7 +348,7 @@ def main(argv=None):
                 if ((src, dst) in current) != (action == "connect"):
                     raise RoutingError(f"Could not {action} MIDI route {src} -> {dst}")
         current_ports, actual = snapshot()
-        if select_ports(current_ports, app["pid"], os.environ) != selected:
+        if select_session_ports(current_ports, app, runtime) != selected:
             raise RoutingError("MIDI ports changed while routing")
         if guarded_application(root, runtime) != app:
             raise RoutingError("Session changed while routing")

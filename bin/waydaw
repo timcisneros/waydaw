@@ -20,6 +20,10 @@ state_file="$runtime_dir/session.state"
 bridge_file="$runtime_dir/bridge.state"
 ableton_file="$runtime_dir/ableton.state"
 bome_file="$runtime_dir/bome.state"
+controller_relay_file="$runtime_dir/controller-relay.state"
+controller_relay="$ROOT_DIR/.local-tools/waydaw-midi/relay"
+controller_relay_config="${XDG_CONFIG_HOME:-$HOME/.config}/waydaw/controller-relay"
+controller_relay_enabled=0
 recording_profile="${XDG_CONFIG_HOME:-$HOME/.config}/waydaw/recording-profile.json"
 recording_lease="$runtime_dir/recording-lease.json"
 recording_realtime="$runtime_dir/recording-realtime.json"
@@ -45,7 +49,7 @@ has_recording_settings() {
 }
 stop_workers() {
   local name result=0
-  for name in authorization ableton bome bridge; do
+  for name in authorization ableton bome controller-relay bridge; do
     waydaw_stop_worker "$runtime_dir/$name.state" "$name" || result=1
   done
   return "$result"
@@ -101,6 +105,10 @@ guarded_environment() {
 preflight() {
   local dependency pair file expected target source_hash bome_exe bome_project
   midi_mode="$(waydaw_midi_mode)" || exit 1
+  if [[ -f "$controller_relay_config" && ! -L "$controller_relay_config" ]]; then
+    [[ -x "$controller_relay" ]] || fail 'Controller relay missing. Run compat/waydaw-midi/build.sh.'
+    controller_relay_enabled=1
+  fi
   if [[ "$midi_mode" == bome && "$with_bome" == 1 ]]; then
     command -v aconnect >/dev/null || fail 'MIDI route maintenance requires aconnect.'
     printf 'midi_routing_mode=bome\n'
@@ -149,11 +157,17 @@ case "$command" in
   status)
     if active_session; then
       session_health=running
+      relay_failed=0
       bome_exit="$(waydaw_bome_status_code "${session[4]:-}" "$bome_file")"
       if [[ -n "$bome_exit" ]]; then
         [[ "$bome_exit" == 0 ]] || session_health=degraded
       fi
+      if [[ -n "${session[4]:-}" && -f "${session[4]%/*}/controller-relay.result" ]]; then
+        session_health=degraded
+        relay_failed=1
+      fi
       printf 'session=%s\npid=%s\nprefix=%s\ncheckout=%s\n' "$session_health" "${session[0]}" "${session[2]}" "${session[3]}"
+      if [[ "$relay_failed" == 1 ]]; then printf 'controller_relay=failed\n'; fi
       if [[ -f "$recording_realtime" && -n "${session[4]:-}" ]]; then
         if recording_state="$(recording_settings status 2>/dev/null)"; then
           printf '%s\n' "$recording_state"
@@ -165,7 +179,7 @@ case "$command" in
         if [[ "$bome_exit" == 0 ]]; then printf 'bome=stopped\n'; else printf 'bome=failed\n'; fi
         printf 'bome_exit=%s\nsession_log=%s\n' "$bome_exit" "${session[4]}"
       fi
-    elif [[ -e "$state_file" || -e "$bridge_file" || -e "$ableton_file" || -e "$bome_file" || -e "$runtime_dir/authorization.state" ]] || has_recording_settings; then
+    elif [[ -e "$state_file" || -e "$bridge_file" || -e "$ableton_file" || -e "$bome_file" || -e "$controller_relay_file" || -e "$runtime_dir/authorization.state" ]] || has_recording_settings; then
       printf 'session=recovery-required\nprefix=%s\n' "$prefix"
       if read_session; then
         printf 'recorded_prefix=%s\nrecorded_checkout=%s\n' "${session[2]}" "${session[3]}"
@@ -238,7 +252,7 @@ umask 077
 mkdir -p "$runtime_dir"
 exec 9>"$lock_file"
 flock -n 9 || fail 'A guarded WayDAW session is already starting, running, or stopping.'
-if [[ -e "$state_file" || -e "$bridge_file" || -e "$ableton_file" || -e "$bome_file" || -e "$runtime_dir/authorization.state" ]] || has_recording_settings; then
+if [[ -e "$state_file" || -e "$bridge_file" || -e "$ableton_file" || -e "$bome_file" || -e "$controller_relay_file" || -e "$runtime_dir/authorization.state" ]] || has_recording_settings; then
   fail 'Session recovery required; run waydaw stop with the recorded checkout and prefix before starting again.'
 fi
 preflight "$@"
@@ -302,7 +316,7 @@ wait_worker_result() {
   local name="$1" pid="$2"
   while [[ ! -f "$log_dir/$name.result" ]]; do
     check_bome_runtime
-    [[ ! -f "$ableton_file" ]] || waydaw_maintain_midi_routes "$ROOT_DIR" "$midi_mode" "$with_bome"
+    [[ ! -f "$ableton_file" ]] || waydaw_maintain_midi_routes "$ROOT_DIR" "$midi_mode" "$with_bome" "$controller_relay_enabled"
     check_authorization_requests
     kill -0 "$pid" 2>/dev/null || fail "$name process owner exited unexpectedly."
     sleep 0.05
@@ -346,6 +360,18 @@ check_bome_runtime() {
   fi
   return 0
 }
+
+if [[ "$controller_relay_enabled" == 1 ]]; then
+  relay_log="$log_dir/controller-relay.log"
+  launch_worker controller-relay "$controller_relay" >"$relay_log" 2>&1
+  relay_deadline=$((SECONDS + 5))
+  until grep -Fxq 'controller_relay=ready' "$relay_log"; do
+    [[ ! -f "$log_dir/controller-relay.result" ]] || fail "Controller relay exited. See $relay_log."
+    (( SECONDS < relay_deadline )) || fail "Controller relay startup timed out. See $relay_log."
+    sleep 0.05
+  done
+  [[ ! -f "$log_dir/controller-relay.result" ]] || fail "Controller relay exited. See $relay_log."
+fi
 
 waydaw_prepare_proton_prefix
 export WAYDAW_PREFIX_PREPARED=1

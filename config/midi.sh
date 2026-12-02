@@ -3,6 +3,8 @@
 waydaw_midi_next_check=0
 waydaw_midi_status=""
 waydaw_midi_input_verified=0
+waydaw_xl_state=null
+waydaw_xl_status=""
 waydaw_midi_mode() {
   local mode="off" config_file="${XDG_CONFIG_HOME:-$HOME/.config}/waydaw/midi-route"
   if [[ ${WAYDAW_MIDI_ROUTE+x} ]]; then
@@ -19,11 +21,29 @@ waydaw_midi_mode() {
   esac
 }
 
+waydaw_maintain_launch_control_xl() {
+  local root="$1" report status
+  local config_file="${XDG_CONFIG_HOME:-$HOME/.config}/waydaw/launch-control-xl-reconnect"
+  [[ -f "$config_file" && ! -L "$config_file" ]] || return 0
+  if report="$(timeout --kill-after=1 2 python3 "$root/config/midi-routing.py" \
+      maintain-xl --apply --xl-state "$waydaw_xl_state" 9>&- 2>/dev/null)"; then
+    status="${report%%$'\n'*}"
+    waydaw_xl_state="${report#*$'\n'}"
+    if [[ "$status" != "$waydaw_xl_status" ]]; then
+      printf 'midi_launch_control_xl=%s\n' "$status" || true
+      waydaw_xl_status="$status"
+    fi
+  fi
+  return 0
+}
+
 waydaw_maintain_midi_routes() {
   local root="$1" mode="$2" with_bome="$3" report status
   local -a reconnect=()
-  [[ "$mode" == bome && "$with_bome" == 1 ]] || return 0
   (( SECONDS >= waydaw_midi_next_check )) || return 0
+  waydaw_midi_next_check=$((SECONDS + 2))
+  [[ "${4:-0}" == 1 ]] || waydaw_maintain_launch_control_xl "$root"
+  [[ "$mode" == bome && "$with_bome" == 1 ]] || return 0
   # The Python helper checks session and application ownership before every
   # change. Unavailable ports must leave Ableton open for audio and saving.
   status=waiting
@@ -32,7 +52,6 @@ waydaw_maintain_midi_routes() {
     status=ready
     waydaw_midi_input_verified=1
   fi
-  waydaw_midi_next_check=$((SECONDS + 2))
   if [[ "$status" != "$waydaw_midi_status" ]]; then
     printf 'midi_routing=%s\n' "$status" || true
     [[ "$status" != waiting ]] || printf '%s\n' "$report" || true

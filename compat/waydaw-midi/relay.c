@@ -1,0 +1,195 @@
+/* Keep the Wine-facing ALSA sender addresses fixed for one WayDAW session. */
+#include <alsa/asoundlib.h>
+#include <errno.h>
+#include <poll.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+struct controller {
+    const char *name;
+    const char *product;
+    int output;
+    bool connected;
+    snd_seq_addr_t source;
+    bool held[16][128];
+};
+
+static bool usb_property(int card, const char *property, const char *expected)
+{
+    char path[128], value[8];
+    snprintf(path, sizeof(path), "/sys/class/sound/card%d/device/../%s", card, property);
+    FILE *file = fopen(path, "r");
+    if (file == NULL)
+        return false;
+    bool matches = fscanf(file, "%7s", value) == 1 && strcmp(value, expected) == 0;
+    fclose(file);
+    return matches;
+}
+
+static bool same_port(snd_seq_addr_t a, snd_seq_addr_t b)
+{
+    return a.client == b.client && a.port == b.port;
+}
+
+static void forward(snd_seq_t *seq, struct controller *controller, snd_seq_event_t *event)
+{
+    snd_seq_ev_set_source(event, controller->output);
+    snd_seq_ev_set_subs(event);
+    snd_seq_ev_set_direct(event);
+    int result = snd_seq_event_output_direct(seq, event);
+    if (result < 0)
+        fprintf(stderr, "%s: MIDI send failed: %s\n", controller->name, snd_strerror(result));
+}
+
+static void release_notes(snd_seq_t *seq, struct controller *controller)
+{
+    for (int channel = 0; channel < 16; ++channel) {
+        for (int key = 0; key < 128; ++key) {
+            if (!controller->held[channel][key])
+                continue;
+            snd_seq_event_t event;
+            snd_seq_ev_clear(&event);
+            snd_seq_ev_set_noteoff(&event, channel, key, 0);
+            forward(seq, controller, &event);
+            controller->held[channel][key] = false;
+        }
+    }
+}
+
+static bool subscribed(snd_seq_t *seq, int input, snd_seq_addr_t source)
+{
+    snd_seq_port_subscribe_t *subscription;
+    snd_seq_port_subscribe_alloca(&subscription);
+    snd_seq_addr_t destination = { .client = snd_seq_client_id(seq), .port = input };
+    snd_seq_port_subscribe_set_sender(subscription, &source);
+    snd_seq_port_subscribe_set_dest(subscription, &destination);
+    return snd_seq_get_port_subscription(seq, subscription) >= 0;
+}
+
+static void follow(snd_seq_t *seq, int input, struct controller *controller)
+{
+    snd_seq_client_info_t *client;
+    snd_seq_port_info_t *port;
+    snd_seq_client_info_alloca(&client);
+    snd_seq_port_info_alloca(&port);
+    snd_seq_client_info_set_client(client, -1);
+    snd_seq_addr_t candidate = { 0 };
+    int matches = 0;
+    while (snd_seq_query_next_client(seq, client) >= 0) {
+        if (snd_seq_client_info_get_type(client) != SND_SEQ_KERNEL_CLIENT)
+            continue;
+        int card = snd_seq_client_info_get_card(client);
+        if (card < 0 || !usb_property(card, "idVendor", "1235") ||
+            !usb_property(card, "idProduct", controller->product))
+            continue;
+        int address = snd_seq_client_info_get_client(client);
+        unsigned int capabilities = SND_SEQ_PORT_CAP_READ | SND_SEQ_PORT_CAP_SUBS_READ;
+        if (snd_seq_get_any_port_info(seq, address, 0, port) < 0 ||
+            (snd_seq_port_info_get_capability(port) & capabilities) != capabilities ||
+            strncmp(snd_seq_port_info_get_name(port), controller->name, strlen(controller->name)) != 0)
+            continue;
+        candidate.client = address;
+        ++matches;
+    }
+
+    if (controller->connected) {
+        if (matches == 1 && same_port(controller->source, candidate) && subscribed(seq, input, candidate))
+            return;
+        snd_seq_disconnect_from(seq, input, controller->source.client, controller->source.port);
+        release_notes(seq, controller);
+        controller->connected = false;
+        printf("%s: disconnected\n", controller->name);
+    }
+    if (matches == 1 && snd_seq_connect_from(seq, input, candidate.client, candidate.port) >= 0) {
+        controller->source = candidate;
+        controller->connected = true;
+        printf("%s: connected from %u:%u\n", controller->name, candidate.client, candidate.port);
+    }
+}
+
+static long long milliseconds(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return 1000LL * now.tv_sec + now.tv_nsec / 1000000;
+}
+
+int main(void)
+{
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    snd_seq_t *seq;
+    int result = snd_seq_open(&seq, "default", SND_SEQ_OPEN_DUPLEX, SND_SEQ_NONBLOCK);
+    if (result < 0) {
+        fprintf(stderr, "Could not open the ALSA sequencer: %s\n", snd_strerror(result));
+        return 1;
+    }
+    struct controller controllers[] = {
+        { .name = "Launchpad S", .product = "0020" },
+        { .name = "Launch Control XL", .product = "0061" },
+    };
+    if (snd_seq_set_client_name(seq, "WayDAW Controllers") < 0)
+        goto failed;
+    for (size_t i = 0; i < sizeof(controllers) / sizeof(*controllers); ++i) {
+        char name[40];
+        snprintf(name, sizeof(name), "WayDAW %s", controllers[i].name);
+        controllers[i].output = snd_seq_create_simple_port(seq, name,
+            SND_SEQ_PORT_CAP_READ | SND_SEQ_PORT_CAP_SUBS_READ,
+            SND_SEQ_PORT_TYPE_MIDI_GENERIC | SND_SEQ_PORT_TYPE_APPLICATION);
+        if (controllers[i].output < 0)
+            goto failed;
+    }
+    int input = snd_seq_create_simple_port(seq, "Controller input",
+        SND_SEQ_PORT_CAP_WRITE | SND_SEQ_PORT_CAP_NO_EXPORT, SND_SEQ_PORT_TYPE_APPLICATION);
+    struct pollfd poll_input = { 0 };
+    if (input < 0 || snd_seq_poll_descriptors(seq, &poll_input, 1, POLLIN) != 1)
+        goto failed;
+    puts("controller_relay=ready");
+
+    long long next_scan = 0;
+    for (;;) {
+        long long now = milliseconds();
+        if (now >= next_scan) {
+            for (size_t i = 0; i < sizeof(controllers) / sizeof(*controllers); ++i)
+                follow(seq, input, &controllers[i]);
+            next_scan = now + 300;
+        }
+        result = poll(&poll_input, 1, (int)(next_scan - now));
+        if (result < 0 && errno == EINTR)
+            continue;
+        if (result < 0 || (poll_input.revents & (POLLHUP | POLLNVAL)))
+            goto failed;
+        if (result == 0)
+            continue;
+        for (int read = 0; read < 128; ++read) {
+            snd_seq_event_t *event;
+            result = snd_seq_event_input(seq, &event);
+            if (result == -EINTR)
+                continue;
+            if (result == -EAGAIN)
+                break;
+            if (result < 0)
+                goto failed;
+            if (event->dest.port != input)
+                continue;
+            for (size_t i = 0; i < sizeof(controllers) / sizeof(*controllers); ++i) {
+                struct controller *item = &controllers[i];
+                if (!item->connected || !same_port(item->source, event->source))
+                    continue;
+                if (event->type == SND_SEQ_EVENT_NOTEON || event->type == SND_SEQ_EVENT_NOTEOFF) {
+                    const snd_seq_ev_note_t *note = &event->data.note;
+                    if (note->channel < 16 && note->note < 128)
+                        item->held[note->channel][note->note] = event->type == SND_SEQ_EVENT_NOTEON && note->velocity > 0;
+                }
+                forward(seq, item, event);
+                break;
+            }
+        }
+    }
+
+failed:
+    snd_seq_close(seq);
+    fputs("The WayDAW MIDI relay could not keep its ALSA ports open.\n", stderr);
+    return 1;
+}
