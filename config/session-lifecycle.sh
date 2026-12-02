@@ -1,5 +1,13 @@
 #!/usr/bin/env bash
 # Process identity and bounded cleanup for session-owned processes.
+waydaw_ableton_recovery_pending() {
+  local runtime="$1" receipt
+  for receipt in session.state bridge.state ableton.state bome.state controller-relay.state authorization.state recording-lease.json recording-realtime.json; do
+    [[ ! -e "$runtime/$receipt" ]] || return 0
+  done
+  return 1
+}
+
 waydaw_process_start() {
   local stat
   [[ "$1" =~ ^[0-9]+$ && -r "/proc/$1/stat" ]] || return 1

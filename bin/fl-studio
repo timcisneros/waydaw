@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ "$0" != "$ROOT_DIR/bin/fl-studio" ]]; then
+  exec "$ROOT_DIR/bin/fl-studio" "$@"
+fi
+source "$ROOT_DIR/config/session-lifecycle.sh"
+runtime_dir="${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}}/waydaw"
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/waydaw"
+log_root="${XDG_STATE_HOME:-$HOME/.local/state}/waydaw/logs"
+lock="$runtime_dir/session.lock"
+receipt="$runtime_dir/fl-studio.state"
+plain_startup="$config_dir/fl-studio-plain-startup"
+
+fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+
+read_session() {
+  [[ -f "$receipt" ]] || return 1
+  mapfile -t session < "$receipt" || return 1
+  [[ ${#session[@]} == 6 && "${session[0]}" =~ ^[0-9]+$ &&
+     "${session[1]}" =~ ^[0-9]+$ && "${session[3]}" == /* ]]
+}
+
+active_session() {
+  waydaw_same_process "${session[0]}" "${session[1]}" &&
+    tr '\0' '\n' < "/proc/${session[0]}/cmdline" | grep -Fx -- "${session[3]}/bin/fl-studio" >/dev/null
+}
+
+clear_session() {
+  local directory="$1" server="$2"
+  # Stop the worker before touching the server. The idle-prefix check ran
+  # before the ownership record was published.
+  touch "$directory/cancelled" || return 1
+  waydaw_stop_worker "$directory/fl-studio-worker.state" fl-studio || return 1
+  if ! timeout 5 "$server" -w 9>&-; then
+    printf 'Stopping background Wine processes in %s\n' "$WINEPREFIX"
+    timeout 5 "$server" -k 9>&- || true
+    timeout 10 "$server" -w 9>&- || return 1
+  fi
+  rm -f -- "$directory/ready" "$directory/startup.js" "$receipt"
+}
+
+if [[ "${1:-}" == status && $# == 1 ]]; then
+  if read_session && active_session; then
+    printf 'session=running\napp=fl-studio\npid=%s\nprefix=%s\ncheckout=%s\nsession_log=%s/session.log\n' \
+      "${session[0]}" "${session[2]}" "${session[3]}" "${session[5]}"
+  elif [[ -e "$receipt" ]]; then
+    printf 'session=recovery-required\napp=fl-studio\n'
+  else
+    printf 'session=stopped\n'
+  fi
+  exit 0
+fi
+
+if [[ "${1:-}" == stop ]]; then
+  if [[ ( $# == 2 && "${2:-}" == --dry-run ) || ( $# == 1 && "${WAYDAW_ABLETON_DRY_RUN:-0}" == 1 ) ]]; then
+    read_session || exit 0
+    printf 'would_stop_prefix=%s\n' "${session[2]}"
+    exit 0
+  fi
+  [[ $# == 1 ]] || fail 'Usage: waydaw stop [--dry-run]'
+  [[ -e "$receipt" ]] || exit 0
+  read_session || fail 'Invalid FL Studio session record; recovery required.'
+  [[ "${session[3]}" == "$ROOT_DIR" ]] || fail "Use the FL Studio session's checkout to stop it: ${session[3]}"
+  if active_session; then
+    printf 'session_log=%s/session.log\n' "${session[5]}"
+    completion="${session[5]}/cleanup.result"
+    kill -TERM "${session[0]}"
+    flock -w 45 "$lock" true || fail 'FL Studio did not stop within 45 seconds.'
+    [[ -f "$completion" && "$(<"$completion")" == 0 ]] || fail 'FL Studio cleanup failed. Inspect the session log and retry Stop.'
+  else
+    exec 9>"$lock"
+    flock -w 5 9 || fail 'Session is starting or stopping; retry Stop shortly.'
+    [[ -e "$receipt" ]] || exit 0
+    read_session || fail 'Invalid FL Studio session record; recovery required.'
+    prefixes="$(realpath -e -- "$HOME/WinePrefixes")" || fail 'WinePrefixes directory missing.'
+    directory="${session[5]}"
+    [[ "${session[2]}" == "$prefixes/fl-studio-waydaw" &&
+       "$(realpath -e -- "${session[2]}")" == "${session[2]}" &&
+       "${session[3]}" == "$ROOT_DIR" && "${session[4]}" == /*/wineserver &&
+       -x "${session[4]}" && -d "$directory" && ! -L "$directory" &&
+       "${directory%/*}" == "$log_root" ]] || fail 'FL Studio session scope could not be verified.'
+    printf 'session_log=%s/session.log\n' "$directory"
+    export WINEPREFIX="${session[2]}"
+    clear_session "$directory" "${session[4]}" || fail 'FL Studio cleanup failed. Inspect the session log and retry Stop.'
+  fi
+  exit 0
+fi
+
+if [[ $# -ne 0 ]]; then
+  printf 'Usage: waydaw fl-studio\n' >&2
+  exit 2
+fi
+wayland_socket="${WAYLAND_DISPLAY:-}"
+if [[ -n "$wayland_socket" && "$wayland_socket" != /* ]]; then
+  wayland_socket="${XDG_RUNTIME_DIR:-}/$wayland_socket"
+fi
+native_startup=0
+if [[ -f "$config_dir/fl-studio-native-startup" && ! -e "$plain_startup" && -S "$wayland_socket" ]]; then
+  native_startup=1
+else
+  [[ -n "${DISPLAY:-}" ]] || fail 'FL Studio requires a Wayland or XWayland display.'
+fi
+runtime_choice="$config_dir/fl-studio-wine-runtime"
+wine_runtime=
+if [[ -f "$runtime_choice" ]]; then
+  IFS= read -r wine_runtime < "$runtime_choice" || fail "Cannot read $runtime_choice."
+  [[ "$wine_runtime" == /* && -x "$wine_runtime/bin/wine" ]] || fail "Invalid Wine directory in $runtime_choice."
+  wine="$wine_runtime/bin/wine"
+else
+  wine="$(command -v wine)" || fail 'Install Wine 11.21 or newer.'
+fi
+wineserver="${wine%/*}/wineserver"
+[[ -x "$wineserver" ]] || fail 'The selected Wine installation is missing wineserver.'
+version="$("$wine" --version)" || fail 'Cannot read the Wine version.'
+# Wine 11.21 fixed signature verification for newer Image-Line executables.
+if [[ ! "$version" =~ ^wine-([0-9]+)\.([0-9]+) ]] ||
+    (( BASH_REMATCH[1] < 11 || (BASH_REMATCH[1] == 11 && BASH_REMATCH[2] < 21) )); then
+  fail "FL Studio requires Wine 11.21 or newer (found $version)."
+fi
+prefixes="$(realpath -e -- "$HOME/WinePrefixes")" || fail 'WinePrefixes directory missing.'
+prefix="$prefixes/fl-studio-waydaw"
+executable="$prefix/drive_c/Program Files/Image-Line/FL Studio 2026/FL64.exe"
+[[ -f "$executable" ]] || fail "Install FL Studio 26 in $prefix first."
+[[ "$(realpath -e -- "$executable")" == "$executable" && -f "$prefix/system.reg" ]] ||
+  fail "Expected an independent FL Studio prefix at $prefix."
+
+umask 077
+mkdir -p "$runtime_dir"
+exec 9>"$lock"
+flock -n 9 || fail 'Close the running WayDAW session before opening FL Studio.'
+if [[ -e "$receipt" ]] || waydaw_ableton_recovery_pending "$runtime_dir"; then
+  fail 'Session recovery required; run waydaw stop before starting FL Studio.'
+fi
+
+export WINEPREFIX="$prefix" WINEDEBUG=-all
+export WINEDLLOVERRIDES='winemenubuilder.exe=d'
+if [[ -n "${wine_runtime:-}" ]] && (( ! native_startup )); then
+  export WINE_X11_UNCLIP_ALPHA=1
+fi
+if [[ -f "$config_dir/fl-studio-disable-wine-bluetooth" ]]; then
+  WINEDLLOVERRIDES+=';winebth.sys=d'
+fi
+# An independently launched instance may still own the isolated prefix.
+timeout 5 "$wineserver" -w 9>&- || fail 'Close applications in the FL Studio prefix before retrying.'
+printf 'fl_studio_executable=%s\nfl_studio_prefix=%s\nwine_version=%s\n' "$executable" "$prefix" "$version"
+
+mkdir -p -- "$log_root"
+log_dir="$(mktemp -d "$log_root/$(date +%Y%m%d-%H%M%S)-FL-XXXXXX")"
+printf 'session_log=%s/session.log\n' "$log_dir"
+exec > >(tee --output-error=warn-nopipe -a "$log_dir/session.log" 9>&-) 2>&1
+birth="$(waydaw_process_start "$$")"
+completion="$log_dir/cleanup.result"
+worker_state="$log_dir/fl-studio-worker.state"
+worker_result="$log_dir/fl-studio-worker.result"
+cleanup() {
+  local result=$? cleanup_result=0
+  trap - EXIT INT TERM HUP PIPE
+  exec >>"$log_dir/session.log" 2>&1
+  if ! clear_session "$log_dir" "$wineserver"; then
+    printf 'ERROR: FL Studio cleanup failed; run waydaw stop to retry.\n'
+    cleanup_result=1
+  fi
+  printf '%s\n' "$cleanup_result" > "$completion"
+  [[ "$result" != 0 ]] || result="$cleanup_result"
+  exit "$result"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+trap 'exit 141' PIPE
+temporary="$(mktemp "$runtime_dir/.fl-studio-XXXXXX")"
+printf '%s\n' "$$" "$birth" "$prefix" "$ROOT_DIR" "$wineserver" "$log_dir" > "$temporary"
+mv -- "$temporary" "$receipt"
+
+observe=1
+[[ ! -e "$plain_startup" ]] || observe=0
+python3 "$ROOT_DIR/config/session-worker.py" run "$worker_state" "$worker_result" \
+  "$log_dir/cancelled" "$$" "$birth" bash "$ROOT_DIR/config/fl-studio-runner.sh" \
+  "$wine" "$executable" "$log_dir" "$native_startup" "$observe" &
+worker=$!
+while [[ ! -f "$worker_result" ]]; do
+  kill -0 "$worker" 2>/dev/null || fail 'FL Studio process owner exited unexpectedly.'
+  sleep 0.05
+done
+exit "$(<"$worker_result")"

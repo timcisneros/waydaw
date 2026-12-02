@@ -101,6 +101,110 @@ installer if Wine regenerates a handler after an application update.
 the original Ableton shortcut. Independently edited entries are preserved;
 the saved original remains available across uninstall/reinstall cycles.
 
+### FL Studio 26
+
+Install the official Image-Line Windows build in a dedicated Wine prefix at
+`~/WinePrefixes/fl-studio-waydaw`. The launcher expects the installer's default
+location, `C:\Program Files\Image-Line\FL Studio 2026\FL64.exe`. Use Wine
+11.21 or newer for the Image-Line signature verification fix.
+
+```sh
+./bin/install-waydaw-desktop --install-fl-studio
+./bin/waydaw fl-studio
+```
+
+KDE lists **FL Studio (WayDAW)**. The FL Studio and Ableton launchers share the
+WayDAW session lock. Close one normally before starting the other. FL Studio
+uses its own Wine settings and the desktop audio stack. The Ableton recording
+profile and controller routes apply to Ableton sessions.
+
+`./bin/waydaw status` identifies an open FL Studio session. Save your work and
+close FL Studio normally. If its launcher was interrupted, use
+`./bin/waydaw stop` from the same checkout to recover the session. Both
+launchers wait for recovery before opening another DAW.
+
+On the verified Fedora setup, FL Studio's MIDI settings leave the
+`PipeWire-System` and `PipeWire-RT-Event` inputs disabled and turn off
+automatic controller acceptance. Those virtual inputs produced allocation
+errors when FL Studio tried to open them. Startup uses the factory **Basic**
+template because **Basic with limiter** reported a plugin load error under Wine.
+
+On KDE Wayland, an empty `fl-studio-native-startup` file in
+`${XDG_CONFIG_HOME:-$HOME/.config}/waydaw` opts FL Studio into Wine's native
+Wayland driver when the compositor socket is available. The KWin script holds
+the new editor at zero opacity until the current launch reaches the end of
+FL Studio's startup log. This prevents the unpainted editor from appearing
+behind the animated fruit. Native welcome, unlock, and project dialogs keep
+their ordinary presentation.
+
+With Wine 11.21 on KDE, FL Studio's native Wayland window can cover the panel
+when maximized and remain internally minimized after a taskbar restore. Use
+the default XWayland path on affected systems. It passes KDE's reserved work
+area to FL Studio and restores the tested windowed and maximized states.
+
+On XWayland the guard waits for the current startup log to finish and for two
+painted samples before it reveals the editor. For the trial welcome window it
+checks the painted samples. The guard uses Python D-Bus and GLib bindings and
+libX11. KWin restores visibility after a bounded timeout if the readiness check
+fails. The launch removes the runtime script after startup.
+
+FL Studio's **Show startup splash screen** option in General Settings controls
+the animated fruit. The editor paint guard runs with either setting.
+
+The installed Wine build can clip the transparent surround of an animated
+splash on XWayland. WayDAW can select a separately built Wine runtime for FL
+Studio through `fl-studio-wine-runtime` in the same configuration directory.
+The file contains the runtime's absolute directory, with `bin/wine` and
+`bin/wineserver` inside it. For the Wine 11.21 build with the per-pixel alpha
+correction, WayDAW enables that correction on XWayland. Removing the runtime
+selection restores the system Wine path for FL Studio.
+
+To rebuild the tested Fedora variant, start with Wine `11.21-1.fc45` for
+x86-64. Install the C compiler and build tools, `rpm2cpio`, `cpio`, and
+the X11/Xext development headers including XShape. Give the builder a new
+runtime directory under an existing parent. It checks the source RPM and
+companion Wine binaries before assembling the runtime. A local copy of
+`wine-11.21-1.fc45.src.rpm` can be passed as the second argument.
+
+```sh
+runtime="${XDG_DATA_HOME:-$HOME/.local/share}/waydaw/runtime"
+mkdir -p "$runtime"
+./compat/fl-studio-wine/build.sh "$runtime/fl-studio-wine-11.21-alpha"
+```
+
+With FL Studio closed, put that directory’s absolute path in
+`fl-studio-wine-runtime` to select the new build. CI uses `--driver-only`
+to compile the same patch without the Fedora companion binaries.
+
+Wine can accumulate Bluetooth enumeration entries in the FL Studio prefix.
+Flushing a large registry then briefly blocks Wine clients. The separate
+`fl-studio-disable-wine-bluetooth` marker disables Wine's Bluetooth enumerator
+for FL Studio only. Existing entries are removed once with Wine's `reg delete`
+against the stopped FL Studio prefix after backing up its registry. Linux
+Bluetooth and the Ableton prefix use their ordinary settings.
+
+On the licensed profile, starting on the first Browser tab, with the Mixer
+closed and the welcome wizard dismissed, avoids work during the first edit.
+The Sounds tab and Mixer stay available on demand. **Help → Unlock FL Studio**
+still opens the native account dialog.
+
+Close FL Studio before rolling back. Remove `fl-studio-native-startup` to use
+the XWayland guard for KDE and terminal launches. To bypass the guard as well,
+create the following marker. Remove it to use the guard again.
+
+```sh
+mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/waydaw"
+touch "${XDG_CONFIG_HOME:-$HOME/.config}/waydaw/fl-studio-plain-startup"
+```
+
+Remove `fl-studio-disable-wine-bluetooth` to restore Wine Bluetooth enumeration.
+Use FL Studio's controls to restore the preferred Browser tab, Mixer layout, or
+welcome wizard. Restore a prefix registry backup only while its wineserver is
+stopped. A full registry restore also reverts settings saved since that backup.
+
+Run `./bin/install-waydaw-desktop --uninstall-fl-studio` to remove the FL Studio
+menu entry. The Wine prefix stays on disk, including any projects stored there.
+
 ## Runtime and prefixes
 
 The supported runtime is recorded in `config/validated-runtime.sh`:

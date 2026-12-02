@@ -1,4 +1,5 @@
 """Behavior tests in a disposable HOME and checkout, using fake host services."""
+import base64
 import hashlib
 import fcntl
 import json
@@ -1894,6 +1895,137 @@ exit 99
         logs = list((Path(self.env["XDG_STATE_HOME"]) / "waydaw/desktop").glob("*.log"))
         self.assertEqual(len(logs), 1)
         self.assertIn("PipeWire user service is not active", logs[0].read_text())
+
+    def make_fl_studio_fixture(self):
+        prefix = self.home / "WinePrefixes/fl-studio-waydaw"
+        fl_studio = prefix / "drive_c/Program Files/Image-Line/FL Studio 2026/FL64.exe"
+        fl_studio.parent.mkdir(parents=True)
+        fl_studio.touch()
+        (prefix / "system.reg").touch()
+        self.script(self.fake / "wine", f'''
+if [[ "$1" == --version ]]; then printf '%s\\n' "${{TEST_FL_WINE_VERSION:-wine-11.21}}"; exit 0; fi
+exec "{self.runner}/wine" "$@"
+''')
+        shutil.copy2(self.runner / "wineserver", self.fake / "wineserver")
+        return prefix, fl_studio
+
+    def test_fl_studio_uses_its_own_prefix_and_guarded_session_lock(self):
+        prefix, fl_studio = self.make_fl_studio_fixture()
+        rejected = self.run_command("fl-studio", env={"TEST_FL_WINE_VERSION": "wine-11.0 (Proton)"})
+        self.assertNotEqual(rejected.returncode, 0, rejected.stdout)
+        self.assertIn("requires Wine 11.21 or newer", rejected.stdout)
+        directory = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw"
+        directory.mkdir(parents=True)
+        with (directory / "session.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            blocked = self.run_command("fl-studio")
+            self.assertNotEqual(blocked.returncode, 0, blocked.stdout)
+            self.assertIn("Close the running WayDAW session", blocked.stdout)
+            self.assertEqual(self.event_text(), "")
+        result = self.run_command("fl-studio", env={"WINEPREFIX": str(self.prefix)})
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.event_text().splitlines(), [
+            f"wineserver:{prefix}:-w",
+            f"wine:{prefix}:{fl_studio}:overrides=winemenubuilder.exe=d:wayland=wayland-fixture",
+            f"wineserver:{prefix}:-w",
+        ])
+        log_root = Path(self.env["XDG_STATE_HOME"]) / "waydaw/logs"
+        self.assertEqual(list(log_root.glob("*/ready")), [])
+        self.assertEqual(list(log_root.glob("*/startup.js")), [])
+        marker = Path(self.env["XDG_CONFIG_HOME"]) / "waydaw/fl-studio-plain-startup"
+        marker.parent.mkdir(parents=True)
+        marker.touch()
+        self.events.unlink()
+        result = self.run_command("fl-studio")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("startup paint observer", result.stdout)
+        self.assertEqual(self.event_text().splitlines()[1],
+                         f"wine:{prefix}:{fl_studio}:overrides=winemenubuilder.exe=d:wayland=wayland-fixture")
+        marker.unlink()
+        self.events.unlink()
+        self.script(self.fake / "wineserver", '''
+printf 'wineserver:%s:%s\\n' "$WINEPREFIX" "$*" >> "$TEST_EVENTS"
+if [[ "$1" == -k ]]; then
+  touch "$TEST_STOP"
+elif grep -q '^wine:' "$TEST_EVENTS" && [[ ! -e "$TEST_STOP" ]]; then
+  exit 1
+fi
+''')
+        result = self.run_command("fl-studio")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.event_text().splitlines()[-3:], [
+            f"wineserver:{prefix}:-w",
+            f"wineserver:{prefix}:-k",
+            f"wineserver:{prefix}:-w",
+        ])
+
+    def test_fl_studio_status_stop_and_crash_recovery(self):
+        prefix, executable = self.make_fl_studio_fixture()
+        runtime = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw"
+        receipt = runtime / "fl-studio.state"
+
+        for signal_to_send in (None, signal.SIGTERM, signal.SIGKILL):
+            with self.subTest(signal=signal_to_send):
+                self.events.unlink(missing_ok=True)
+                launch = self.start_command("fl-studio", env={"TEST_WINE_HOLD": "1"})
+                self.wait_for(lambda: f"wine:{prefix}:{executable}:" in self.event_text(), launch)
+                status = self.run_command("status")
+                self.assertIn("session=running\napp=fl-studio\n", status.stdout)
+                self.assertIn(f"pid={launch.pid}\n", status.stdout)
+                self.assertIn("already starting, running, or stopping", self.run_command("start").stdout)
+                if signal_to_send is not None:
+                    launch.send_signal(signal_to_send)
+                    self.assertEqual(launch.wait(timeout=6),
+                                     143 if signal_to_send == signal.SIGTERM else -signal.SIGKILL)
+                if signal_to_send == signal.SIGKILL:
+                    self.assertIn("session=recovery-required\napp=fl-studio", self.run_command("status").stdout)
+                    self.assertIn("Session recovery required", self.run_command("start").stdout)
+                    self.assertIn("Session recovery required", self.run_command("fl-studio").stdout)
+                if signal_to_send != signal.SIGTERM:
+                    stopped = self.run_command("stop")
+                    self.assertEqual(stopped.returncode, 0, stopped.stdout)
+                launch.communicate(timeout=4)
+                self.assertFalse(receipt.exists())
+                self.assertFalse(self.fixture_processes())
+                self.assertIn("session=stopped", self.run_command("status").stdout)
+                self.assertNotIn(f"wineserver:{self.prefix}:", self.event_text())
+
+    def test_fl_studio_menu_can_be_removed_separately(self):
+        result = self.run_command(executable="install-waydaw-desktop")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        applications = Path(self.env["XDG_DATA_HOME"]) / "applications"
+        ableton = applications / "com.timcis.WayDAW.desktop"
+        original = ableton.read_bytes()
+        result = self.run_command("--install-fl-studio", executable="install-waydaw-desktop")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        fl_studio = applications / "com.timcis.WayDAW.FLStudio.desktop"
+        self.assertIn(f'Exec="{self.root}/bin/waydaw-desktop" fl-studio', fl_studio.read_text())
+        self.assertIn("StartupWMClass=fl64.exe\n", fl_studio.read_text())
+        self.assertIn("Icon=audio-x-generic\n", fl_studio.read_text())
+
+        icon = self.home / ("WinePrefixes/fl-studio-waydaw/drive_c/Program Files/Image-Line/"
+                            "FL Studio 2026/Data/System/icon.ico")
+        icon.parent.mkdir(parents=True)
+        icon.touch()
+        result = self.run_command("--install-fl-studio", executable="install-waydaw-desktop")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(f"Icon={icon}\n", fl_studio.read_text())
+
+        png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aSioAAAAASUVORK5CYII=")
+        ico_header = struct.pack("<HHH", 0, 1, 1)
+        ico_frame = struct.pack("<BBBBHHII", 1, 1, 0, 0, 1, 32, len(png), 22)
+        icon.write_bytes(ico_header + ico_frame + png)
+        result = self.run_command("--install-fl-studio", executable="install-waydaw-desktop")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        installed_icon = applications.parent / "waydaw/icons/fl-studio.png"
+        self.assertIn(f"Icon={installed_icon}\n", fl_studio.read_text())
+        self.assertEqual(installed_icon.read_bytes(), png)
+
+        result = self.run_command("--uninstall-fl-studio", executable="install-waydaw-desktop")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertFalse(fl_studio.exists())
+        self.assertFalse(installed_icon.exists())
+        self.assertEqual(ableton.read_bytes(), original)
 
     def test_desktop_frontend_displays_actual_cleanup_failure(self):
         self.script(self.fake / "kdialog", 'printf "dialog:%s\\n" "$*" >> "$TEST_EVENTS"')

@@ -6,21 +6,28 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ "$0" != "$ROOT_DIR/bin/waydaw" ]]; then
   exec "$ROOT_DIR/bin/waydaw" "$@"
 fi
+if [[ "${1:-}" == fl-studio ]]; then
+  shift
+  exec "$ROOT_DIR/bin/fl-studio" "$@"
+fi
 source "$ROOT_DIR/config/prefix-safety.sh"
 source "$ROOT_DIR/config/validated-runtime.sh"
 source "$ROOT_DIR/config/session-lifecycle.sh"
 source "$ROOT_DIR/config/bome.sh"
 source "$ROOT_DIR/config/midi.sh"
 source "$ROOT_DIR/config/authorization.sh"
+runtime_dir="${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}}/waydaw"
+if [[ -e "$runtime_dir/fl-studio.state" ]]; then
+  case "${1:-}" in
+    status|stop) exec "$ROOT_DIR/bin/fl-studio" "$@" ;;
+  esac
+fi
 prefix="$(waydaw_copied_prefix)" || exit 1
 runner="$ROOT_DIR/.local-runners/kron4ek-proton-exp-11.0/bin"
-runtime_dir="${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}}/waydaw"
 lock_file="$runtime_dir/session.lock"
 state_file="$runtime_dir/session.state"
-bridge_file="$runtime_dir/bridge.state"
 ableton_file="$runtime_dir/ableton.state"
 bome_file="$runtime_dir/bome.state"
-controller_relay_file="$runtime_dir/controller-relay.state"
 controller_relay="$ROOT_DIR/.local-tools/waydaw-midi/relay"
 controller_relay_config="${XDG_CONFIG_HOME:-$HOME/.config}/waydaw/controller-relay"
 controller_relay_enabled=0
@@ -179,7 +186,7 @@ case "$command" in
         if [[ "$bome_exit" == 0 ]]; then printf 'bome=stopped\n'; else printf 'bome=failed\n'; fi
         printf 'bome_exit=%s\nsession_log=%s\n' "$bome_exit" "${session[4]}"
       fi
-    elif [[ -e "$state_file" || -e "$bridge_file" || -e "$ableton_file" || -e "$bome_file" || -e "$controller_relay_file" || -e "$runtime_dir/authorization.state" ]] || has_recording_settings; then
+    elif waydaw_ableton_recovery_pending "$runtime_dir"; then
       printf 'session=recovery-required\nprefix=%s\n' "$prefix"
       if read_session; then
         printf 'recorded_prefix=%s\nrecorded_checkout=%s\n' "${session[2]}" "${session[3]}"
@@ -223,6 +230,7 @@ case "$command" in
       # A worker may still hold the inherited lock while publishing ownership
       # after supervisor death. Wait for that bounded handoff before recovery.
       flock -w 5 9 || fail 'Session is still starting or stopping after 5 seconds; retry shortly.'
+      [[ ! -e "$runtime_dir/fl-studio.state" ]] || fail 'FL Studio owns the recovery state. Run waydaw stop again.'
       require_session_scope
       # Keep a recovery marker even if an unsupervised-session cleanup fails.
       [[ -e "$state_file" ]] || write_session 0 0
@@ -240,7 +248,7 @@ case "$command" in
     fi
     exit 0 ;;
   start) ;;
-  *) printf 'Usage: %s {start [--with-bome] [--dry-run] [-- project.als]|check [--with-bome]|status|authorize request|stop [--dry-run]}\n' "$0" >&2; exit 2 ;;
+  *) printf 'Usage: %s {start [--with-bome] [--dry-run] [-- project.als]|check [--with-bome]|status|authorize request|stop [--dry-run]|fl-studio}\n' "$0" >&2; exit 2 ;;
 esac
 
 guarded_environment
@@ -252,7 +260,7 @@ umask 077
 mkdir -p "$runtime_dir"
 exec 9>"$lock_file"
 flock -n 9 || fail 'A guarded WayDAW session is already starting, running, or stopping.'
-if [[ -e "$state_file" || -e "$bridge_file" || -e "$ableton_file" || -e "$bome_file" || -e "$controller_relay_file" || -e "$runtime_dir/authorization.state" ]] || has_recording_settings; then
+if [[ -e "$runtime_dir/fl-studio.state" ]] || waydaw_ableton_recovery_pending "$runtime_dir"; then
   fail 'Session recovery required; run waydaw stop with the recorded checkout and prefix before starting again.'
 fi
 preflight "$@"

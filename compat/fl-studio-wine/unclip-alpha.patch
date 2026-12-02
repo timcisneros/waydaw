@@ -1,0 +1,16 @@
+--- a/dlls/winex11.drv/bitblt.c
++++ b/dlls/winex11.drv/bitblt.c
+@@ -1832,7 +1832,12 @@
+     if (shape_changed)
+     {
+ #ifdef HAVE_LIBXSHAPE
+-        if (!shape_bits)
++        const char *unclip_alpha = getenv( "WINE_X11_UNCLIP_ALPHA" );
++
++        /* On XWayland, the derived bounding shape can clip the ARGB upload. */
++        if (!shape_bits || (unclip_alpha && !strcmp( unclip_alpha, "1" ) &&
++                            ximage->depth == 32 && alpha_mask && !window_surface->shape_region &&
++                            window_surface->color_key == CLR_INVALID))
+             XShapeCombineMask( gdi_display, surface->window, ShapeBounding, 0, 0, None, ShapeSet );
+         else
+         {

@@ -5,9 +5,11 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 command -v python3 >/dev/null || { echo 'ERROR: python3 is required to install the desktop entry.' >&2; exit 1; }
 python3 - "$ROOT_DIR" "${1:---install}" <<'PY'
 import json
+from hashlib import sha256
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -18,9 +20,11 @@ state = Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state'))
 dedicated = 'com.timcis.WayDAW.desktop'
 ableton = 'wine/Programs/Ableton Live 12 Suite.desktop'
 authorization = 'com.timcis.WayDAW.Authorization.desktop'
+fl_studio = 'com.timcis.WayDAW.FLStudio.desktop'
+fl_studio_icon = applications.parent / 'waydaw/icons/fl-studio.png'
 wine_authorization = {'wine-protocol-ableton.desktop': '%u', 'wine-extension-auz.desktop': '%f'}
-if mode not in ('--install', '--print', '--uninstall'):
-    raise SystemExit('Usage: install-waydaw-desktop [--install|--print|--uninstall]')
+if mode not in ('--install', '--print', '--uninstall', '--install-fl-studio', '--uninstall-fl-studio'):
+    raise SystemExit('Usage: install-waydaw-desktop [--install|--print|--uninstall|--install-fl-studio|--uninstall-fl-studio]')
 if any(c in root for c in '\n\r'):
     raise SystemExit('Checkout path must not contain newlines.')
 def argument(value):
@@ -29,6 +33,10 @@ def argument(value):
     for char in ('"', '`', '$'):
         value = value.replace(char, '\\\\' + char)
     return '"' + value.replace('%', '%%') + '"'
+
+def desktop_string(value):
+    return value.replace('\\', '\\\\').replace('\t', '\\t').replace('\r', '\\r').replace('\n', '\\n')
+
 launcher = argument(root + '/bin/waydaw-desktop')
 entry = f'''[Desktop Entry]
 Type=Application
@@ -65,17 +73,20 @@ if mode == '--print':
     print(entry, end='')
     raise SystemExit
 
-def read_file(path):
+def read_file(path, *, binary=False):
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise SystemExit(f'Refusing to replace a symlink or non-file: {path}')
-    return path.read_text() if path.exists() else None
+    if path.exists():
+        return path.read_bytes() if binary else path.read_text()
+    return None
 
 def write_file(path, content, permissions=0o600):
-    read_file(path)
+    binary = isinstance(content, bytes)
+    read_file(path, binary=binary)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
-        with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as output:
+        with tempfile.NamedTemporaryFile(mode='wb' if binary else 'w', dir=path.parent, delete=False) as output:
             temporary = output.name
             os.fchmod(output.fileno(), permissions)
             output.write(content)
@@ -94,7 +105,7 @@ except ValueError:
 if (not isinstance(record, dict)
         or record.get('version') != 1 or record.get('applications') != str(applications)
         or not isinstance(record.get('installed'), dict)
-        or any(name not in (dedicated, ableton, authorization, *wine_authorization) or not isinstance(content, str)
+        or any(name not in (dedicated, ableton, authorization, fl_studio, *wine_authorization) or not isinstance(content, str)
                for name, content in record['installed'].items())
         or not isinstance(record.get('original_ableton'), (str, type(None)))
         or not isinstance(record.get('original_authorization', {}), dict)
@@ -110,8 +121,18 @@ def refresh_mime_cache():
     if applications.is_dir() and shutil.which('update-desktop-database'):
         subprocess.run(['update-desktop-database', str(applications)], check=True)
 
-if mode == '--uninstall':
+def remove_fl_studio_icon():
+    digest = record.pop('fl_studio_icon_sha256', None)
+    if digest is None or fl_studio_icon.is_symlink() or not fl_studio_icon.is_file():
+        return
+    current = read_file(fl_studio_icon, binary=True)
+    if current is not None and sha256(current).hexdigest() == digest:
+        fl_studio_icon.unlink()
+
+if mode in ('--uninstall', '--uninstall-fl-studio'):
     for name, installed in list(record['installed'].items()):
+        if mode == '--uninstall-fl-studio' and name != fl_studio:
+            continue
         destination = applications / name
         current = read_file(destination)
         if current == installed:
@@ -126,6 +147,8 @@ if mode == '--uninstall':
                 print(f'Removed {destination}')
         elif current is not None:
             print(f'Preserved independently changed entry: {destination}')
+        if name == fl_studio and current in (installed, None):
+            remove_fl_studio_icon()
         del record['installed'][name]
         save_record()
     refresh_mime_cache()
@@ -140,7 +163,7 @@ def redirect_ableton(original, command='start', field=''):
     end = next((i for i in range(start, len(lines)) if lines[i].startswith('[')), len(lines))
     updates = {
         'Exec': launcher + ' ' + command + (' ' + field if field else ''), 'Terminal': 'false',
-        'Path': root.replace('\\', '\\\\').replace('\t', '\\t'),
+        'Path': desktop_string(root),
         'Comment': 'Ableton Live through the guarded WayDAW Proton session' if command == 'start' else 'Authorization for the running WayDAW Ableton session',
     }
     if command == 'authorize':
@@ -152,20 +175,69 @@ def redirect_ableton(original, command='start', field=''):
     body.extend(f'{key}={value}' for key, value in updates.items())
     return '\n'.join(lines[:start] + body + lines[end:]) + '\n'
 
-entries = {dedicated: entry, authorization: authorization_entry}
-original = read_file(applications / ableton)
-if original is not None:
-    entries[ableton] = redirect_ableton(original)
-    # Keep the first recovery copy even after an uninstall preserves edits.
-    # The current entry may still invoke WayDAW when it is installed again.
-    if record['original_ableton'] is None:
-        record['original_ableton'] = original
+def embedded_icon_png(icon):
+    """Use the highest-resolution PNG frame. KDE can decode an ICO's first frame instead."""
+    ico = icon.read_bytes()
+    if len(ico) < 6 or ico[:4] != b'\0\0\x01\0':
+        return None
+    entry = struct.Struct('<BBBBHHII')
+    end = 6 + int.from_bytes(ico[4:6], 'little') * entry.size
+    if end > len(ico):
+        return None
+    images = []
+    for width, height, _, _, _, _, size, offset in entry.iter_unpack(ico[6:end]):
+        if offset < end or offset + size > len(ico):
+            continue
+        image = ico[offset:offset + size]
+        if image.startswith(b'\x89PNG\r\n\x1a\n'):
+            images.append(((width or 256) * (height or 256), image))
+    return max(images, key=lambda item: item[0], default=(0, None))[1]
 
-for name, field in wine_authorization.items():
-    original = read_file(applications / name)
+def fl_icon_value():
+    icon = Path.home() / ('WinePrefixes/fl-studio-waydaw/drive_c/Program Files/Image-Line/'
+                          'FL Studio 2026/Data/System/icon.ico')
+    if not icon.is_file():
+        return 'audio-x-generic'
+    png = embedded_icon_png(icon)
+    if png is None:
+        return desktop_string(str(icon))
+    current = read_file(fl_studio_icon, binary=True)
+    if (current is not None and current != png
+            and sha256(current).hexdigest() != record.get('fl_studio_icon_sha256')):
+        return desktop_string(str(icon))
+    record['fl_studio_icon_sha256'] = sha256(png).hexdigest()
+    if current != png:
+        write_file(fl_studio_icon, png, 0o644)
+    return desktop_string(str(fl_studio_icon))
+
+if mode == '--install-fl-studio':
+    read_file(applications / fl_studio)
+    icon_value = fl_icon_value()
+    entries = {fl_studio: f'''[Desktop Entry]
+Type=Application
+Name=FL Studio (WayDAW)
+Comment=FL Studio 26 in a dedicated Wine prefix
+Exec={launcher} fl-studio
+Icon={icon_value}
+StartupWMClass=fl64.exe
+Terminal=false
+Categories=AudioVideo;Audio;
+'''}
+else:
+    entries = {dedicated: entry, authorization: authorization_entry}
+    original = read_file(applications / ableton)
     if original is not None:
-        entries[name] = redirect_ableton(original, 'authorize', field)
-        record['original_authorization'].setdefault(name, original)
+        entries[ableton] = redirect_ableton(original)
+        # Keep the first recovery copy even after an uninstall preserves edits.
+        # The current entry may still invoke WayDAW when it is installed again.
+        if record['original_ableton'] is None:
+            record['original_ableton'] = original
+
+    for name, field in wine_authorization.items():
+        original = read_file(applications / name)
+        if original is not None:
+            entries[name] = redirect_ableton(original, 'authorize', field)
+            record['original_authorization'].setdefault(name, original)
 
 for name, content in entries.items():
     destination = applications / name

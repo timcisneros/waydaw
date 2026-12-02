@@ -62,3 +62,79 @@ for (const optionalSignal of [false, true]) {
     }
 }
 console.log('KWin compatibility checks passed with and without noBorderChanged.');
+
+const startupSource = fs.readFileSync(path.join(__dirname, '../config/kwin/waydaw-fl-startup.js'), 'utf8');
+const added = signal();
+const timers = [];
+const calls = [];
+const startupWindow = (caption, overrides = {}) => ({
+    managed: true,
+    pid: 234,
+    resourceClass: 'fl64.exe',
+    caption,
+    opacity: 0.85,
+    ...overrides,
+});
+let now = 100;
+const startupContext = {
+    workspace: { windowAdded: added }, targetPid: 234,
+    targetBus: ':1.42', scriptName: 'waydaw-fl-test', nativeStartup: false,
+    console: { info() {} }, Date: { now: () => now },
+    QTimer: class {
+        constructor() {
+            this.timeout = signal();
+            timers.push(this);
+        }
+        start(interval) { this.interval = interval; }
+        stop() { this.interval = undefined; }
+    },
+    callDBus(...args) { calls.push(args); },
+};
+vm.runInNewContext(startupSource, startupContext);
+for (const unrelated of [
+    startupWindow('FL Studio', { pid: 235 }),
+    startupWindow('FL Studio', { resourceClass: 'steam_proton' }),
+    startupWindow('FL Studio', { managed: false }),
+    startupWindow('FL Studio is in trial mode.'),
+]) {
+    added.emit(unrelated);
+    assert.equal(unrelated.opacity, 0.85);
+}
+assert.equal(calls.length, 0);
+const editor = startupWindow('FL Studio');
+added.emit(editor);
+assert.equal(editor.opacity, 0);
+assert.equal(calls[0][3], 'WaitForPaint');
+calls[0].at(-1)(true);
+assert.equal(editor.opacity, 0.85);
+assert.equal(calls[1][3], 'Presented');
+const welcome = startupWindow('Welcome to FL Studio - in trial mode');
+added.emit(welcome);
+assert.equal(welcome.opacity, 0);
+assert.equal(timers[2].interval, 4500);
+timers[2].timeout.emit();
+assert.equal(welcome.opacity, 0.85);
+calls[2].at(-1)(true);
+assert.equal(calls.length, 4);
+now += 45001;
+const laterWelcome = startupWindow('Welcome to FL Studio');
+added.emit(laterWelcome);
+assert.equal(laterWelcome.opacity, 0.85);
+timers[0].timeout.emit();
+assert.deepEqual(calls.at(-1).slice(3), ['unloadScript', 'waydaw-fl-test']);
+
+const nativeAdded = signal();
+vm.runInNewContext(startupSource, {
+    ...startupContext, workspace: { windowAdded: nativeAdded }, nativeStartup: true,
+});
+const nativeWelcome = startupWindow('Welcome to FL Studio');
+nativeAdded.emit(nativeWelcome);
+assert.equal(nativeWelcome.opacity, 0.85);
+const nativeEditor = startupWindow('FL Studio 2026', { resourceClass: 'FL64.exe' });
+nativeAdded.emit(nativeEditor);
+assert.equal(nativeEditor.opacity, 0);
+assert.equal(calls.at(-1)[3], 'WaitForPaint');
+assert.equal(timers.at(-1).interval, 6800);
+calls.at(-1).at(-1)(true);
+assert.equal(nativeEditor.opacity, 0.85);
+console.log('FL Studio startup scope, paint release and timeout checks passed.');
