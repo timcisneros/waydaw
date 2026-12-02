@@ -2114,8 +2114,7 @@ fi
                 self.assertIn("session=stopped", self.run_command("status").stdout)
                 self.assertNotIn(f"wineserver:{self.prefix}:", self.event_text())
 
-    def test_fl_studio_bounds_wine_helpers_that_ignore_term(self):
-        self.make_fl_studio_fixture()
+    def shorten_timeouts(self):
         # Exercise GNU timeout and signal escalation with short deadlines.
         self.script(self.fake / "timeout", '''
 options=()
@@ -2126,6 +2125,28 @@ fi
 shift
 exec /usr/bin/timeout "${options[@]}" 0.2 "$@"
 ''')
+
+    def test_fl_studio_reports_a_stalled_wine_version_check(self):
+        self.make_fl_studio_fixture()
+        self.shorten_timeouts()
+        self.script(self.fake / "wine", '''
+[[ "$1" == --version ]] || exit 9
+trap '' TERM
+echo version-checked >> "$TEST_EVENTS"
+while :; do sleep .05; done
+''')
+        self.script(self.fake / "kdialog", 'printf "dialog:%s\\n" "$*" >> "$TEST_EVENTS"')
+        result = self.run_command("fl-studio", executable="waydaw-desktop")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("version-checked", self.event_text())
+        self.assertIn("Wine version check timed out", self.event_text())
+        self.assertNotIn("wineserver:", self.event_text())
+        self.assertIn("session=stopped", self.run_command("status").stdout)
+        self.wait_for(lambda: not self.fixture_processes())
+
+    def test_fl_studio_bounds_wine_helpers_that_ignore_term(self):
+        self.make_fl_studio_fixture()
+        self.shorten_timeouts()
         self.script(self.fake / "wineserver", '''
 if [[ "${TEST_WINE_STUCK:-}" == startup ]] || grep -q '^wine:' "$TEST_EVENTS" 2>/dev/null; then
     trap '' TERM

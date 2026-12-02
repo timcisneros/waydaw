@@ -112,7 +112,12 @@ else
 fi
 wineserver="${wine%/*}/wineserver"
 [[ -x "$wineserver" ]] || fail 'The selected Wine installation is missing wineserver.'
-version="$("$wine" --version)" || fail 'Cannot read the Wine version.'
+version="$(timeout --kill-after=1 5 "$wine" --version)" || {
+  case "$?" in
+    124|137) fail "Wine version check timed out: $wine --version" ;;
+    *) fail "Cannot read the Wine version: $wine --version" ;;
+  esac
+}
 # Wine 11.21 fixed signature verification for newer Image-Line executables.
 if [[ ! "$version" =~ ^wine-([0-9]+)\.([0-9]+) ]] ||
     (( BASH_REMATCH[1] < 11 || (BASH_REMATCH[1] == 11 && BASH_REMATCH[2] < 21) )); then
