@@ -24,7 +24,7 @@ jobs:
           shellcheck --severity=warning --exclude=SC1090,SC1091 \
             bin/waydaw bin/waydaw-desktop bin/install-waydaw-desktop bin/fl-studio bin/bome-session bin/session bin/kill-session \
             bin/kill-system-session bin/ableton-proton-cleanup \
-            bin/verify-proton-runner-mode config/prefix-safety.sh config/validated-runtime.sh config/session-lifecycle.sh config/prefix-app-session.sh config/bome.sh config/midi.sh config/authorization.sh \
+            bin/verify-proton-runner-mode config/prefix-safety.sh config/validated-runtime.sh config/proton-x11-focus.sh config/session-lifecycle.sh config/prefix-app-session.sh config/bome.sh config/midi.sh config/authorization.sh \
             bin/midi-route-inspect bin/midi-route-example bin/apply-live-routes bin/clear-live-routes bin/bome-validation-check bin/bome-validation-route bin/launchpad-route-temp bin/launchpad-unroute-temp \
             bin/ableton bin/bome bin/ableton-proton-normalize-placement \
             config/ableton-runner.sh config/fl-studio-runner.sh bin/ableton-kwin-decoration-controller \
@@ -68,7 +68,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [ableton-startup-cache, fl-studio-wine]
+        module: [ableton-startup-cache, proton-x11-focus, fl-studio-wine]
     steps:
       - uses: actions/checkout@v4
       - name: Install Wine build dependencies
@@ -76,7 +76,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y autoconf bison flex gcc-mingw-w64-x86-64 pkg-config \
             rpm2cpio cpio libfreetype-dev libx11-dev libxext-dev libxcomposite-dev libxcursor-dev \
-            libxi-dev libxfixes-dev libxinerama-dev libxrandr-dev libxxf86vm-dev
+            libxi-dev libxfixes-dev libxinerama-dev libxrandr-dev libxxf86vm-dev libvulkan-dev
       - name: Build the patched Wine module from pinned source
         env:
           MODULE: ${{ matrix.module }}
@@ -84,6 +84,9 @@ jobs:
           case "$MODULE" in
             ableton-startup-cache)
               ./compat/ableton-startup-cache/build.sh --compile-only "$RUNNER_TEMP/ableton-startup-cache"
+              ;;
+            proton-x11-focus)
+              ./compat/ableton-startup-cache/build.sh --x11-focus "$RUNNER_TEMP/proton-x11-focus"
               ;;
             fl-studio-wine)
               ./compat/fl-studio-wine/build.sh --driver-only "$RUNNER_TEMP/fl-studio-wine"

@@ -43,6 +43,30 @@ entries.
 ./bin/waydaw bome status
 ```
 
+### X11 focus fix for the pinned Proton runner
+
+The pinned Proton X11 driver could wait indefinitely for another X11 client's
+pointer grab. This blocked Live's startup and prevented Bome's Java window
+thread from servicing its message queue. The rebuilt driver checks once and
+continues processing window events. WayDAW verifies the module and runner
+hashes and mounts the driver only inside Live and Bome launches.
+
+Build the driver with the X11 and Vulkan development packages used by CI,
+then select it locally for the managed apps.
+
+```sh
+target="$PWD/.local-runners/kron4ek-proton-exp-11.0-x11-focus"
+./compat/ableton-startup-cache/build.sh --x11-focus "$target"
+config="${XDG_CONFIG_HOME:-$HOME/.config}/waydaw"
+mkdir -p "$config"
+sha256sum "$target/lib/wine/x86_64-unix/winex11.so" | cut -d ' ' -f 1 > "$config/proton-x11-focus.sha256"
+./bin/waydaw check --with-bome
+```
+
+To disable the driver, quit Live and Bome and move `proton-x11-focus.sha256`
+out of the WayDAW configuration directory. Their next launches use the
+original Proton module.
+
 ## Shared audio and MIDI
 
 Live checks the qualified PipeWire output when it starts. When FL Studio is
@@ -69,11 +93,12 @@ open. The two virtual ports kept their addresses. A Launchpad note-on and
 note-off reached MIDI Through via Bome. The XL fader, knob, and button reached
 Live's subscribed relay port.
 
-Later cold-start failures still require diagnosis. Live timed out before
-opening its Set with both the current and preceding launchers. Bome started
-its MIDI manager but stalled before opening the configured project on repeat
-launches. Both failures reproduced with the controllers disconnected.
-Sustained concurrent recording remains unverified.
+Repeat launches initially stalled with either launcher version and with the
+controllers disconnected. Both apps reached Wine's unbounded X11 grab wait
+in the debugger. With the focus fix selected, Bome opened its test project,
+Live restored its disposable Set, and the Launchpad inquiry returned through
+Bome while the original grab was still held. Sustained concurrent recording
+remains unverified.
 
 ## Rollback
 

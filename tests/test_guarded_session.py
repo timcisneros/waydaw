@@ -1226,6 +1226,39 @@ while :; do sleep .04; done
         self.assertTrue(stale.exists())
         self.assertIn("session=recovery-required", self.run_command("fl-studio", "status").stdout)
 
+    def test_focus_fix_is_verified_and_scoped_to_both_proton_payloads(self):
+        library = "lib/wine/x86_64-unix/winex11.so"
+        original = self.runner.parent / library
+        candidate = self.runner.parent.with_name(self.runner.parent.name + "-x11-focus") / library
+        for path, data in ((original, b"pinned X11"), (candidate, b"X11 focus fix")):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(data)
+        manifest = self.root / "config/validated-runtime.sh"
+        with manifest.open("a") as output:
+            for name, path in (("WINEX11", original), ("WINESERVER", self.runner / "wineserver")):
+                output.write(f"WAYDAW_PROTON_EXP_{name}_SHA256={hashlib.sha256(path.read_bytes()).hexdigest()}\n")
+        marker = Path(self.env["XDG_CONFIG_HOME"]) / "waydaw/proton-x11-focus.sha256"
+        marker.parent.mkdir(parents=True)
+        marker.write_text(hashlib.sha256(candidate.read_bytes()).hexdigest() + "\n")
+        self.script(self.fake / "bwrap", '''
+printf 'focus-payload:%s\\n' "$*" >> "$TEST_EVENTS"
+while [[ "$1" != -- ]]; do shift; done
+shift
+exec "$@"
+''')
+        result = self.run_command("start", "--with-bome")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        payloads = [event for event in self.event_text().splitlines() if event.startswith("focus-payload:")]
+        self.assertEqual(len(payloads), 2, payloads)
+        self.assertTrue(all(f"--ro-bind {candidate} {original}" in event for event in payloads))
+        self.assertEqual(self.run_command("bome", "stop").returncode, 0)
+
+        candidate.write_bytes(b"changed module")
+        for command in (("check",), ("bome", "check")):
+            result = self.run_command(*command)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn("focus fix or its pinned runtime could not be verified", result.stdout)
+
     def test_empty_midi_route_override_disables_configuration(self):
         env = self.midi_route_stub()
         config = Path(self.env["XDG_CONFIG_HOME"]) / "waydaw/midi-route"

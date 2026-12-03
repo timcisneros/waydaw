@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Managed Bome session. bin/bome remains the low-level Wine launcher.
+# App lifecycle fields are shared with config/prefix-app-session.sh.
+# shellcheck disable=SC2034,SC2154
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ "$0" != "$ROOT_DIR/bin/bome-session" ]]; then
@@ -8,6 +10,8 @@ fi
 source "$ROOT_DIR/config/bome.sh"
 source "$ROOT_DIR/config/midi.sh"
 source "$ROOT_DIR/config/prefix-safety.sh"
+source "$ROOT_DIR/config/validated-runtime.sh"
+source "$ROOT_DIR/config/proton-x11-focus.sh"
 app=bome
 label='Bome MIDI Translator Pro'
 launcher=bome-session
@@ -16,6 +20,7 @@ log_tag=BOME
 config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/waydaw"
 
 app_preflight() {
+  waydaw_select_proton_x11_focus "$ROOT_DIR" || exit 1
   if [[ $# -ne 0 ]]; then
     [[ $# == 2 && "$1" == -- ]] || fail 'Usage: waydaw bome [start [-- project.bmtp]|status|stop]'
     export WAYDAW_BOME_PROJECT="$2"
@@ -44,7 +49,7 @@ app_launch() {
     waydaw_join_controller_relay "$runtime_dir" "$log_dir" || fail "Controller relay startup failed. See $runtime_dir/controllers.log."
   fi
   printf 'bome_prefix=%s\nbome_executable=%s\n' "$prefix" "$executable"
-  launch=(env WAYDAW_BOME_DEDICATED=1 WAYDAW_BOME_PROJECT="$project"
+  launch=("${waydaw_proton_focus_launch[@]}" env WAYDAW_BOME_DEDICATED=1 WAYDAW_BOME_PROJECT="$project"
     WAYDAW_BOME_READY_FILE="$log_dir/ready" WAYDAW_BOME_LOG_FILE="$log_dir/session.log"
     pw-jack "$ROOT_DIR/bin/bome")
 }

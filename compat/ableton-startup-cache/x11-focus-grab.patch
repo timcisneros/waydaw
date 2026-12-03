@@ -1,0 +1,37 @@
+--- a/dlls/winex11.drv/event.c
++++ b/dlls/winex11.drv/event.c
+@@ -323,3 +323,3 @@
+
+-static void wait_grab_pointer( Display *display )
++static void release_pointer_grab( Display *display )
+ {
+@@ -334,11 +334,10 @@
+
+-    while (XGrabPointer( display, root_window, False, 0, GrabModeAsync, GrabModeAsync,
+-                         None, None, CurrentTime ) != GrabSuccess)
+-    {
+-        LARGE_INTEGER timeout = {.QuadPart = -10 * (ULONGLONG)10000};
+-        NtDelayExecution( FALSE, &timeout );
+-    }
+-
+-    XUngrabPointer( display, CurrentTime );
+-    XFlush( display );
++    /* An X11 client outside this wineserver can keep its grab indefinitely.
++     * Let this thread dispatch window messages even when that client owns it. */
++    if (XGrabPointer( display, root_window, False, 0, GrabModeAsync, GrabModeAsync,
++                      None, None, CurrentTime ) == GrabSuccess)
++    {
++        XUngrabPointer( display, CurrentTime );
++        XFlush( display );
++    }
+
+@@ -681,3 +680,3 @@
+
+-    wait_grab_pointer( display );
++    release_pointer_grab( display );
+
+@@ -949,3 +948,3 @@
+     {
+-        wait_grab_pointer( event->display );
++        release_pointer_grab( event->display );
+         NtUserSetForegroundWindowInternal( hwnd );

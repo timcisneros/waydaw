@@ -21,6 +21,7 @@ if [[ "${1:-}" == bome ]]; then
 fi
 source "$ROOT_DIR/config/prefix-safety.sh"
 source "$ROOT_DIR/config/validated-runtime.sh"
+source "$ROOT_DIR/config/proton-x11-focus.sh"
 source "$ROOT_DIR/config/session-lifecycle.sh"
 source "$ROOT_DIR/config/midi.sh"
 source "$ROOT_DIR/config/authorization.sh"
@@ -117,6 +118,7 @@ guarded_environment() {
 }
 preflight() {
   local dependency pair file expected target source_hash
+  waydaw_select_proton_x11_focus "$ROOT_DIR" || exit 1
   midi_mode="$(waydaw_midi_mode)" || exit 1
   if [[ -f "$controller_relay_config" && ! -L "$controller_relay_config" ]]; then
     [[ -x "$controller_relay" ]] || fail 'Controller relay missing. Run compat/waydaw-midi/build.sh.'
@@ -480,7 +482,7 @@ controller_relay_notified=0
 controller_relay_check=$SECONDS
 printf 'Starting guarded Ableton session; close Ableton normally to save your work.\n'
 if [[ "$recording_enabled" == 1 ]]; then
-  launch_worker ableton env PIPEWIRE_LATENCY=1024/48000 pw-jack "$ROOT_DIR/bin/ableton" "$@"
+  launch_worker ableton "${waydaw_proton_focus_launch[@]}" env PIPEWIRE_LATENCY=1024/48000 pw-jack "$ROOT_DIR/bin/ableton" "$@"
   recording_settings activate &
   recording_setup_pid=$!
   while kill -0 "$recording_setup_pid" 2>/dev/null; do
@@ -492,7 +494,7 @@ if [[ "$recording_enabled" == 1 ]]; then
   fi
   recording_setup_pid=
 else
-  launch_worker ableton pw-jack "$ROOT_DIR/bin/ableton" "$@"
+  launch_worker ableton "${waydaw_proton_focus_launch[@]}" pw-jack "$ROOT_DIR/bin/ableton" "$@"
 fi
 result=0
 wait_worker_result ableton "$worker_pid" || result=$?

@@ -8,6 +8,9 @@ runners="$root/.local-runners"
 base="$runners/kron4ek-proton-exp-11.0"
 target="$base-volume-cache"
 library=lib/wine/x86_64-unix/ntdll.so
+module=dlls/ntdll/ntdll.so
+module_patch=mountmgr-volume-cache.patch
+build_options=(--without-x --without-vulkan --without-freetype)
 revision=d0c1d0160f9ccc746e62ea0c6da469d992430078
 # shellcheck source=../../config/validated-runtime.sh
 source "$root/config/validated-runtime.sh"
@@ -16,8 +19,18 @@ compile_only=0
 if [[ $# == 2 && "$1" == --compile-only ]]; then
   compile_only=1
   target="$(realpath -m -- "$2")"
+elif [[ $# == 2 && "$1" == --x11-focus ]]; then
+  compile_only=1
+  target="$(realpath -m -- "$2")"
+  library=lib/wine/x86_64-unix/winex11.so
+  module=dlls/winex11.drv/winex11.so
+  module_patch=x11-focus-grab.patch
+  build_options=(--with-x --with-vulkan)
+  if [[ -n "${WAYDAW_X11_DEVEL_ROOT:-}" ]]; then
+    build_options+=(--x-includes="$WAYDAW_X11_DEVEL_ROOT/usr/include" --x-libraries="$WAYDAW_X11_DEVEL_ROOT/usr/lib64")
+  fi
 elif [[ $# != 0 ]]; then
-  printf 'Usage: %s [--compile-only OUTPUT_DIRECTORY]\n' "$0" >&2
+  printf 'Usage: %s [--compile-only OUTPUT_DIRECTORY | --x11-focus OUTPUT_DIRECTORY]\n' "$0" >&2
   exit 2
 fi
 
@@ -51,17 +64,25 @@ printf '%s  %s\n' 'fc8826f9df057d44b738211043a7d3a01b6ee1b991f78c84c5a68faa617cc
   sha256sum --check --status
 mkdir "$work/build"
 patch -d "$work/source" -Np1 < "$work/producer.patch" > "$work/patches.log"
-patch -d "$work/source" -Np1 < "$here/mountmgr-volume-cache.patch" >> "$work/patches.log"
+patch -d "$work/source" -Np1 < "$here/$module_patch" >> "$work/patches.log"
 (cd "$work/source" && bash ./autogen.sh) > "$work/autogen.log" 2>&1
 (
   cd "$work/build"
   CFLAGS='-march=x86-64 -msse3 -mfpmath=sse -O3' "$work/source/configure" \
-    --enable-win64 --without-oss --disable-winemenubuilder --disable-tests --without-x \
-    --without-wayland --without-vulkan --without-freetype --without-cups --without-unwind \
+    --enable-win64 --without-oss --disable-winemenubuilder --disable-tests \
+    --without-wayland --without-cups --without-unwind "${build_options[@]}" \
     > "$work/configure.log" 2>&1
-  make -j6 dlls/ntdll/ntdll.so > "$work/build.log" 2>&1
+  if [[ "$module_patch" == x11-focus-grab.patch ]]; then
+    for feature in LIBXFIXES LIBXI LIBXRANDR LIBVULKAN; do
+      if ! grep -q "^#define SONAME_$feature " include/config.h; then
+        printf 'Wine did not detect the required %s development files.\n' "$feature" >&2
+        exit 1
+      fi
+    done
+  fi
+  make -j6 "$module" > "$work/build.log" 2>&1
 )
-install -D -m 755 "$work/build/dlls/ntdll/ntdll.so" "$work/cache/$library"
+install -D -m 755 "$work/build/$module" "$work/cache/$library"
 if (( ! compile_only )); then
   expected="$("$base/bin/wine" --version)"
   actual="$(bwrap --bind / / --dev-bind /dev /dev --ro-bind "$work/cache/$library" "$base/$library" -- "$base/bin/wine" --version)"
