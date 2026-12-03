@@ -7,6 +7,10 @@ log_root="${XDG_STATE_HOME:-$HOME/.local/state}/waydaw/desktop"
 mkdir -p "$log_root"
 log_file="$(mktemp "$log_root/$(date +%Y%m%d-%H%M%S)-XXXXXX.log")"
 command="${1:-start}"
+launching=0
+case "$command" in
+  start|fl-studio) launching=1 ;;
+esac
 result=0
 "$ROOT_DIR/bin/waydaw" "$@" >"$log_file" 2>&1 || result=$?
 
@@ -15,7 +19,7 @@ if [[ "$result" != 0 ]]; then
   # reader. Use this invocation's published path, never the newest log on disk.
   session_log="$(awk '/^session_log=/ {sub(/^session_log=/, ""); print; exit}' "$log_file")"
   directory="${session_log%/*}"
-  if [[ ( "$command" == start || "$command" == fl-studio ) && "$session_log" == */session.log &&
+  if [[ "$launching" == 1 && "$session_log" == */session.log &&
         -f "$directory/cleanup.result" && -f "$directory/desktop.result" &&
         "$(cat -- "$directory/cleanup.result" 2>/dev/null)" == 0 ]]; then
     case "$(cat -- "$directory/desktop.result" 2>/dev/null)" in
@@ -33,8 +37,19 @@ if [[ "$result" != 0 ]]; then
   if [[ -n "$session_log" && -f "$session_log" && -r "$session_log" ]]; then
     details_log="$session_log"
     details+=$'\n\n'"Session log: $session_log"$'\n'"$(tail -n 40 "$session_log" || true)"
-    diagnosis="$(awk '/^ERROR: recording profile: / {sub(/^ERROR: recording profile: /, ""); last=$0} END {print last}' "$session_log")"
-  elif [[ "$command" == start || "$command" == fl-studio ]]; then
+    diagnosis="$(awk -v launching="$launching" '
+      /^ERROR: recording profile: / {
+        sub(/^ERROR: recording profile: /, "")
+        profile=$0
+        next
+      }
+      launching && /^ERROR: .+/ && !cause {
+        sub(/^ERROR: /, "")
+        cause=$0
+      }
+      END {print profile != "" ? profile : cause}
+    ' "$session_log")"
+  elif [[ "$launching" == 1 ]]; then
     diagnosis="$(awk '/^ERROR: / {sub(/^ERROR: /, ""); last=$0} END {print last}' "$log_file")"
   fi
   message="WayDAW could not complete '$command'. See Details or the log: $details_log"

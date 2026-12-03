@@ -2279,6 +2279,14 @@ exit 99
         self.assertEqual(len(logs), 1)
         self.assertIn("PipeWire user service is not active", logs[0].read_text())
 
+    def test_desktop_frontend_explains_bome_startup_failure(self):
+        self.script(self.fake / "kdialog", 'printf "dialog:%s\\n" "$4" >> "$TEST_EVENTS"')
+        result = self.run_command("start", "--with-bome", executable="waydaw-desktop",
+                                  env={"TEST_BOME_EXIT": "0"})
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("dialog:Bome exited during startup", self.event_text())
+        self.assertIn("session=stopped", self.run_command("status").stdout)
+
     def make_fl_studio_fixture(self):
         prefix = self.home / "WinePrefixes/fl-studio-waydaw"
         fl_studio = prefix / "drive_c/Program Files/Image-Line/FL Studio 2026/FL64.exe"
