@@ -34,7 +34,7 @@ check_authorization_requests() {
     if [[ "$result" == 0 ]]; then
       printf 'authorization_request=delivered\n' || true
     else
-      printf 'ERROR: Authorization delivery failed; Ableton remains open.\n' >&2 || true
+      printf 'WARN: Authorization delivery failed; Ableton remains open.\n' >&2 || true
     fi
     if ! waydaw_same_process "$authorization_pid" "$authorization_birth"; then
       wait "$authorization_pid" 2>/dev/null || true

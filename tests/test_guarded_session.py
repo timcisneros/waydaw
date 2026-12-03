@@ -671,9 +671,10 @@ exec "$@"
         self.assertNotIn("wine:", self.event_text())
 
     def test_controller_failure_blocks_wine_and_cleans_up(self):
-        result = self.run_command("start", env={"TEST_CONTROLLER_FAIL": "1"})
+        self.script(self.fake / "kdialog", 'printf "dialog:%s\\n" "$4" >> "$TEST_EVENTS"')
+        result = self.run_command("start", executable="waydaw-desktop", env={"TEST_CONTROLLER_FAIL": "1"})
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("launch blocked", result.stdout)
+        self.assertIn("dialog:required KWin decoration controller failed; launch blocked.", self.event_text())
         self.assertNotIn("wine:", self.event_text())
         self.assertIn("wineserver:" + str(self.prefix) + ":-k", self.event_text())
 
@@ -2801,10 +2802,11 @@ case "$*" in
     *) exit "$TEST_RELAY_NOTIFY_RESULT" ;;
 esac
 ''')
-        self.script(self.fake / "kdialog", 'printf "dialog:%s\\n" "$*" >> "$TEST_EVENTS"')
+        self.script(self.fake / "kdialog", 'printf "dialog:%s %s\\n" "$3" "$4" >> "$TEST_EVENTS"')
         for bome_notify, relay_notify, live_exit, cleanup_exit in (
             (None, 0, 0, 0), (None, 1, 0, 0), (None, 0, 17, 0), (None, 0, 0, 1),
             (0, None, 0, 0), (1, None, 0, 0), (0, None, 17, 0), (0, None, 0, 1),
+            (0, None, 17, 1),
             (0, 0, 0, 0), (0, 1, 0, 0), (1, 0, 0, 0),
         ):
             with self.subTest(bome=bome_notify, relay=relay_notify, live=live_exit, cleanup=cleanup_exit):
@@ -2833,7 +2835,13 @@ esac
                 self.assertEqual(launch.returncode, live_exit or (23 if bome_notify is not None else 1))
                 self.assertEqual(self.event_text().count("notification:"), len(notifications))
                 self.assertEqual("--detailederror" in self.event_text(), any((*notifications, live_exit, cleanup_exit)))
+                if live_exit:
+                    self.assertIn(f"dialog:--detailederror Ableton Live exited with code {live_exit}.", self.event_text())
+                if notifications and any(notifications):
+                    headline = next(line for line in self.event_text().splitlines() if line.startswith("dialog:"))
+                    self.assertNotIn("remains open", headline)
                 if cleanup_exit:
+                    self.assertIn("Session cleanup failed. Run waydaw stop to retry.", self.event_text())
                     recovered = self.run_command("stop")
                     self.assertEqual(recovered.returncode, 0, recovered.stdout)
 

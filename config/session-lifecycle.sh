@@ -63,7 +63,7 @@ waydaw_wait_session_cleanup() {
 waydaw_record_cleanup() {
   local directory="$1" result_file="$2" status="$3" desktop_reason="$4"
   printf '%s\n' "$status" > "$result_file" || return 1
-  if [[ "$status" == 0 && -n "$desktop_reason" ]]; then
+  if [[ -n "$desktop_reason" ]]; then
     printf '%s\n' "$desktop_reason" > "$directory/desktop.result" || true
   fi
 }

@@ -193,4 +193,8 @@ while [[ ! -f "$worker_result" ]]; do
   kill -0 "$worker" 2>/dev/null || fail 'FL Studio process owner exited unexpectedly.'
   sleep 0.05
 done
-exit "$(<"$worker_result")"
+result="$(waydaw_worker_exit_code "$worker_result")"
+if [[ "$result" != 0 ]]; then
+  desktop_exit_reason="application-exit:$result:FL Studio exited with code $result."
+fi
+exit "$result"

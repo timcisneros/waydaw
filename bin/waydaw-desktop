@@ -19,38 +19,64 @@ if [[ "$result" != 0 ]]; then
   # reader. Use this invocation's published path, never the newest log on disk.
   session_log="$(awk '/^session_log=/ {sub(/^session_log=/, ""); print; exit}' "$log_file")"
   directory="${session_log%/*}"
-  if [[ "$launching" == 1 && "$session_log" == */session.log &&
-        -f "$directory/cleanup.result" && -f "$directory/desktop.result" &&
-        "$(cat -- "$directory/cleanup.result" 2>/dev/null)" == 0 ]]; then
-    case "$(cat -- "$directory/desktop.result" 2>/dev/null)" in
-      "reported-runtime-failure:$result") exit "$result" ;;
-      cancelled)
-        case "$result" in
-          129|130|143) exit "$result" ;;
-        esac
+  diagnosis=
+  application_exit=
+  cleanup_failed=0
+  if [[ "$launching" == 1 && "$session_log" == */session.log && -f "$directory/cleanup.result" ]]; then
+    cleanup_status="$(cat -- "$directory/cleanup.result" 2>/dev/null || true)"
+    desktop_reason="$(cat -- "$directory/desktop.result" 2>/dev/null || true)"
+    if [[ "$cleanup_status" == 0 ]]; then
+      case "$desktop_reason" in
+        "reported-runtime-failure:$result") exit "$result" ;;
+        cancelled)
+          case "$result" in
+            129|130|143) exit "$result" ;;
+          esac
+          ;;
+      esac
+    elif [[ "$cleanup_status" =~ ^[1-9][0-9]*$ ]]; then
+      cleanup_failed=1
+    fi
+    case "$desktop_reason" in
+      "failure:$result:"*) diagnosis="${desktop_reason#"failure:$result:"}" ;;
+      "application-exit:$result:"*) application_exit="${desktop_reason#"application-exit:$result:"}" ;;
+      "reported-runtime-failure:$result"|cancelled)
+        if [[ "$cleanup_failed" == 1 ]]; then
+          diagnosis='Session cleanup failed. Run waydaw stop to retry.'
+          cleanup_failed=0
+        fi
         ;;
     esac
   fi
   details_log="$log_file"
   details="$(tail -n 40 "$log_file" || true)"
-  diagnosis=
   if [[ -n "$session_log" && -f "$session_log" && -r "$session_log" ]]; then
     details_log="$session_log"
     details+=$'\n\n'"Session log: $session_log"$'\n'"$(tail -n 40 "$session_log" || true)"
-    diagnosis="$(awk -v launching="$launching" '
-      /^ERROR: recording profile: / {
-        sub(/^ERROR: recording profile: /, "")
-        profile=$0
-        next
-      }
-      launching && /^ERROR: .+/ && !cause {
-        sub(/^ERROR: /, "")
-        cause=$0
-      }
-      END {print profile != "" ? profile : cause}
-    ' "$session_log")"
-  elif [[ "$launching" == 1 ]]; then
+    # Cleanup errors can follow a real application exit. Use its recorded
+    # result in that case and show the retry instruction separately.
+    if [[ "$cleanup_failed" == 1 && -n "$application_exit" ]]; then
+      diagnosis="$application_exit"
+    elif [[ -z "$diagnosis" ]]; then
+      diagnosis="$(awk -v launching="$launching" '
+        /^ERROR: recording profile: / {
+          sub(/^ERROR: recording profile: /, "")
+          profile=$0
+          next
+        }
+        launching && /^ERROR: .+/ && !cause {
+          sub(/^ERROR: /, "")
+          cause=$0
+        }
+        END {print profile != "" ? profile : cause}
+      ' "$session_log")"
+    fi
+  elif [[ "$launching" == 1 && -z "$diagnosis" ]]; then
     diagnosis="$(awk '/^ERROR: / {sub(/^ERROR: /, ""); last=$0} END {print last}' "$log_file")"
+  fi
+  diagnosis="${diagnosis:-$application_exit}"
+  if [[ "$cleanup_failed" == 1 ]]; then
+    diagnosis="${diagnosis:+$diagnosis$'\n\n'}Session cleanup failed. Run waydaw stop to retry."
   fi
   message="WayDAW could not complete '$command'. See Details or the log: $details_log"
   if [[ -n "$diagnosis" ]]; then message="$diagnosis"$'\n\n'"See Details or the log: $details_log"; fi
