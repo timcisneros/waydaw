@@ -25,7 +25,7 @@ elif [[ $# == 2 && "$1" == --x11-focus ]]; then
   library=lib/wine/x86_64-unix/winex11.so
   module=dlls/winex11.drv/winex11.so
   module_patch=x11-focus-grab.patch
-  build_options=(--with-x --with-vulkan)
+  build_options=(--with-x --with-vulkan --with-opengl)
   if [[ -n "${WAYDAW_X11_DEVEL_ROOT:-}" ]]; then
     build_options+=(--x-includes="$WAYDAW_X11_DEVEL_ROOT/usr/include" --x-libraries="$WAYDAW_X11_DEVEL_ROOT/usr/lib64")
   fi
@@ -73,7 +73,7 @@ patch -d "$work/source" -Np1 < "$here/$module_patch" >> "$work/patches.log"
     --without-wayland --without-cups --without-unwind "${build_options[@]}" \
     > "$work/configure.log" 2>&1 || { tail -n 45 "$work/configure.log" >&2; exit 1; }
   if [[ "$module_patch" == x11-focus-grab.patch ]]; then
-    for feature in LIBXFIXES LIBXI LIBXRANDR LIBVULKAN; do
+    for feature in LIBXFIXES LIBXI LIBXRANDR LIBVULKAN LIBEGL LIBGL; do
       if ! grep -q "^#define SONAME_$feature " include/config.h; then
         printf 'Wine did not detect the required %s development files.\n' "$feature" >&2
         exit 1

@@ -51,7 +51,7 @@ thread from servicing its message queue. The rebuilt driver checks once and
 continues processing window events. WayDAW verifies the module and runner
 hashes and mounts the driver only inside Live and Bome launches.
 
-Build the driver with the X11 and Vulkan development packages used by CI,
+Build the driver with the X11, Vulkan, EGL, and OpenGL development packages used by CI,
 then select it locally for the managed apps.
 
 ```sh
@@ -84,9 +84,11 @@ directly for the Launch Control XL. Inspect the active route with
 ## Validation on the installed machine
 
 All three apps ran together in their separate prefixes. Live reported the
-stock profile while FL Studio held the built-in output. FL Studio saved and
-reopened its test project. Its supervisor crash and scoped recovery left
-Live and Bome running. Stopping Live left FL Studio and Bome running.
+stock profile while FL Studio held the built-in output. A fresh KDE Start with
+Bome reused the running Bome session and activated the guarded profile at
+1024 frames and 48 kHz with 15 protected threads once the output was idle.
+FL Studio saved and reopened its test project. Its supervisor crash and scoped
+recovery left Live and Bome running. Stopping Live left FL Studio and Bome running.
 
 Both controllers were unplugged and reconnected while all three apps stayed
 open. The two virtual ports kept their addresses. A Launchpad note-on and
@@ -97,8 +99,9 @@ Repeat launches initially stalled with either launcher version and with the
 controllers disconnected. Both apps reached Wine's unbounded X11 grab wait
 in the debugger. With the focus fix selected, Bome opened its test project,
 Live restored its disposable Set, and the Launchpad inquiry returned through
-Bome while the original grab was still held. Sustained concurrent recording
-remains unverified.
+Bome while the original grab was still held. Live saved and reopened the
+recovered Set, and both DAWs played their native test projects. Sustained
+concurrent recording remains unverified.
 
 ## Rollback
 
