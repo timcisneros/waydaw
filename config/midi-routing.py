@@ -61,11 +61,24 @@ def process(pid, proc_root):
 
 
 def guarded_application(root, runtime, role="ableton", proc_root=Path("/proc")):
-    session_path, receipt = runtime / "session.state", runtime / f"{role}.state"
-    session, owner = session_path.read_text().splitlines(), receipt.read_text().splitlines()
-    # Bome's worker keeps its ownership record until the Live session closes.
+    launcher = "waydaw"
+    session_path = runtime / "session.state"
+    if role == "bome" and (runtime / "bome-session.state").exists():
+        launcher = "bome-session"
+        session_path = runtime / "bome-session.state"
+        session = session_path.read_text().splitlines()
+        if (len(session) != 6 or not Path(session[5]).is_absolute()
+                or Path(session[2]) != Path.home().joinpath("WinePrefixes").resolve() / "bome-waydaw"):
+            raise RoutingError("The dedicated Bome session scope is invalid")
+        receipt = Path(session[5]) / "bome-worker.state"
+    else:
+        session = session_path.read_text().splitlines()
+        if len(session) != 5:
+            raise RoutingError("The Ableton session record is invalid")
+        receipt = runtime / f"{role}.state"
+    owner = receipt.read_text().splitlines()
     bome_stopped = role == "bome" and len(owner) == 4 and owner[3] == "waiting"
-    if (len(session) != 5 or session[3] != str(root.resolve())
+    if (session[3] != str(root.resolve())
             or (len(owner) != 3 and not bome_stopped) or owner[2] != "process-group-v1"):
         raise RoutingError("Guarded-session ownership does not match this checkout")
     prefix = Path(session[2])
@@ -74,7 +87,8 @@ def guarded_application(root, runtime, role="ableton", proc_root=Path("/proc")):
     if process(int(session[0]), proc_root)[0] != int(session[1]):
         raise RoutingError("Supervisor PID was reused")
     supervisor_args = (proc_root / session[0] / "cmdline").read_bytes().split(b"\0")
-    if os.fsencode(root / "bin/waydaw") not in supervisor_args or b"start" not in supervisor_args:
+    if (os.fsencode(root / "bin" / launcher) not in supervisor_args
+            or (launcher == "waydaw" and b"start" not in supervisor_args)):
         raise RoutingError("Supervisor is not the guarded WayDAW launcher")
     group, birth = map(int, owner[:2])
     if process(group, proc_root) != (birth, group):
@@ -83,7 +97,8 @@ def guarded_application(root, runtime, role="ableton", proc_root=Path("/proc")):
     expected = [os.fsencode(root / "config/session-worker.py"), b"run", os.fsencode(receipt)]
     if not any(worker_args[i:i + 3] == expected for i in range(len(worker_args))):
         raise RoutingError("Application worker is not the expected session owner")
-    if not Path(session[4]).is_absolute() or (Path(session[4]).parent / "cancelled").exists():
+    log_dir = Path(session[5]) if launcher == "bome-session" else Path(session[4]).parent
+    if not log_dir.is_absolute() or (log_dir / "cancelled").exists():
         raise RoutingError("Session is stopping")
     names = ({"ableton live 12 suite.exe", "ableton live 12 standard.exe", "ableton live 12 intro.exe"}
              if role == "ableton" else {"miditranslator.exe", "bome midi translator pro.exe"})
@@ -223,14 +238,22 @@ def bome_ports(ports, application, proc_root=Path("/proc")):
 
 
 def session_relay_input(ports, app, runtime):
-    receipt = runtime / "controller-relay.state"
+    directory = Path(app["session"][4]).parent if "session" in app else None
+    shared = directory / "controllers.owner" if directory is not None else None
+    if shared is not None and shared.exists():
+        receipt = runtime / "controllers.state"
+        if receipt.read_bytes() != shared.read_bytes():
+            raise RoutingError("The WayDAW controller relay owner changed")
+    else:
+        receipt = runtime / "controller-relay.state"
     try:
         owner = receipt.read_text().splitlines()
     except FileNotFoundError as error:
         # This session may have started with the relay even if its ownership
         # record is gone. Reconnecting must preserve the selected input mode.
-        directory = Path(app["session"][4]).parent
         relay_files = {"controller-relay.ready", "controller-relay.result", "controller-relay.log"}
+        if directory is None:
+            return None
         try:
             used_relay = any(entry.name in relay_files for entry in directory.iterdir())
         except OSError as log_error:
@@ -347,7 +370,7 @@ def main(argv=None):
     bome = None
     bome_addresses = {"inputs": [], "outputs": []}
     needs_bome = args.command in {"check", "route"} and args.mode == "bome"
-    if not clear and (needs_bome or (runtime / "bome.state").exists()):
+    if not clear and (needs_bome or (runtime / "bome-session.state").exists() or (runtime / "bome.state").exists()):
         bome = guarded_application(root, runtime, "bome")
         if needs_bome and bome["pid"] is None:
             raise RoutingError("Bome has stopped in this WayDAW session")

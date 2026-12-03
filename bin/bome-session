@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Managed Bome session. bin/bome remains the low-level Wine launcher.
+set -euo pipefail
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ "$0" != "$ROOT_DIR/bin/bome-session" ]]; then
+  exec "$ROOT_DIR/bin/bome-session" "$@"
+fi
+source "$ROOT_DIR/config/bome.sh"
+source "$ROOT_DIR/config/midi.sh"
+source "$ROOT_DIR/config/prefix-safety.sh"
+app=bome
+label='Bome MIDI Translator Pro'
+launcher=bome-session
+receipt_name=bome-session.state
+log_tag=BOME
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/waydaw"
+
+app_preflight() {
+  if [[ $# -ne 0 ]]; then
+    [[ $# == 2 && "$1" == -- ]] || fail 'Usage: waydaw bome [start [-- project.bmtp]|status|stop]'
+    export WAYDAW_BOME_PROJECT="$2"
+  fi
+  [[ -n "${DISPLAY:-}" ]] || fail 'Bome requires an XWayland display.'
+  prefix="$(waydaw_bome_prefix)" || exit 1
+  local runner="$ROOT_DIR/.local-runners/kron4ek-proton-exp-11.0/bin"
+  wineserver="$runner/wineserver"
+  [[ -x "$runner/wine" && -x "$runner/winepath" && -x "$wineserver" ]] || fail 'Restore the pinned Proton runner.'
+  local helper="$ROOT_DIR/.local-tools/waydaw-launch/wait-bome.exe"
+  [[ -f "$helper" && "$(head -c2 "$helper")" == MZ ]] || fail 'Build compat/waydaw-launch/build.sh first.'
+  executable="$(WAYDAW_BOME_DEDICATED=1 waydaw_bome_executable "$prefix")" || exit 1
+  project="$(waydaw_bome_project)" || exit 1
+  if [[ "${check_only:-0}" == 1 ]]; then
+    printf 'bome_prefix=%s\nbome_executable=%s\n' "$prefix" "$executable"
+    [[ -z "$project" ]] || printf 'bome_project=%s\n' "$project"
+  fi
+}
+
+app_runtime() {
+  export WINEPREFIX="$prefix"
+}
+
+app_launch() {
+  if [[ -f "$config_dir/controller-relay" && ! -L "$config_dir/controller-relay" ]]; then
+    waydaw_join_controller_relay "$runtime_dir" "$log_dir" || fail "Controller relay startup failed. See $runtime_dir/controllers.log."
+  fi
+  printf 'bome_prefix=%s\nbome_executable=%s\n' "$prefix" "$executable"
+  launch=(env WAYDAW_BOME_DEDICATED=1 WAYDAW_BOME_PROJECT="$project"
+    WAYDAW_BOME_READY_FILE="$log_dir/ready" WAYDAW_BOME_LOG_FILE="$log_dir/session.log"
+    pw-jack "$ROOT_DIR/bin/bome")
+}
+
+app_status_ready() {
+  [[ -f "$1/ready" && "$(<"$1/ready")" == ready ]]
+}
+
+app_wait_ready() {
+  local deadline=$((SECONDS + 45))
+  until app_status_ready "$log_dir"; do
+    [[ ! -f "$worker_result" ]] && kill -0 "$worker" 2>/dev/null ||
+      fail 'Bome exited during GUI startup.'
+    (( SECONDS < deadline )) || fail 'Bome GUI readiness timed out after 45 seconds.'
+    sleep .05
+  done
+  printf 'bome_readiness=gui-initialized\n'
+}
+
+if [[ "${1:-}" == check ]]; then
+  shift
+  check_only=1
+  fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+  app_preflight "$@"
+  exit 0
+fi
+source "$ROOT_DIR/config/prefix-app-session.sh"

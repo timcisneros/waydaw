@@ -1,0 +1,71 @@
+# Independent WayDAW sessions
+
+Use **WayDAW** for Ableton Live, **FL Studio (WayDAW)** for FL Studio, and
+**Bome MIDI Translator Pro (WayDAW)** for Bome. Each KDE entry has its own
+**Status** and **Stop** action. Use an app's normal Quit after saving your work.
+Use Stop to cancel a launch or recover an abandoned WayDAW session.
+
+| App | Installed Wine prefix | Wine runtime |
+| --- | --- | --- |
+| Ableton Live | `~/WinePrefixes/ableton12-winebase-protonexp-test` | Pinned WayDAW Proton runner |
+| FL Studio | `~/WinePrefixes/fl-studio-waydaw` | Installed FL Studio Wine runtime |
+| Bome MIDI Translator Pro | `~/WinePrefixes/bome-waydaw` | Pinned WayDAW Proton runner |
+
+## Install or update
+
+1. Save and quit all three apps before switching from the shared-session version.
+2. Keep the existing Live and FL Studio prefixes. Install the purchased Bome
+   Windows build in `~/WinePrefixes/bome-waydaw` with the same pinned Proton runner
+   used by WayDAW. Select the application, help, and presets. The ALSA route uses
+   Wine's existing sequencer support. Restore your Bome registration and import
+   your exported `.bmts` settings in the new Bome installation.
+3. Set `~/.config/waydaw/bome-project` to the absolute path of the Bome project you
+   want to open automatically. Keep the project in your normal project location.
+4. Run `./bin/waydaw check --with-bome`, then install the desktop entries.
+
+```sh
+./bin/install-waydaw-desktop
+./bin/install-waydaw-desktop --install-fl-studio
+./bin/install-waydaw-desktop --install-bome
+```
+
+Use **Start with Bome** on the **WayDAW** entry to open Live and Bome together.
+WayDAW reuses an already-open managed Bome session. Each app can stay open when
+the other closes. The terminal commands use the same supervisors as the menu
+entries.
+
+```sh
+./bin/waydaw ableton start -- /absolute/path/to/project.als
+./bin/waydaw fl-studio start -- /absolute/path/to/project.flp
+./bin/waydaw bome start -- /absolute/path/to/project.bmtp
+./bin/waydaw ableton status
+./bin/waydaw fl-studio status
+./bin/waydaw bome status
+```
+
+## Shared audio and MIDI
+
+Live checks the qualified PipeWire output when it starts. When FL Studio is
+already linked to that output, Live uses the stock audio profile and logs the
+busy-output reason. Quit FL Studio and open a fresh Live session on the idle,
+qualified output to use the guarded recording profile. Run
+`./bin/waydaw ableton status` to see the current result. [Recording setup and qualification](production-readiness.md)
+
+The optional controller relay exposes stable ALSA ports while either Live or
+Bome is open. FL Studio has its own MIDI preferences. With the Bome MIDI route
+enabled, Live uses the MIDI Through return for the Launchpad and the relay
+directly for the Launch Control XL. Inspect the active route with
+`./bin/bome-validation-check`. [MIDI setup and reconnect behavior](midi-routing.md)
+
+## Rollback
+
+Save work, close the apps, and verify that each status reports `session=stopped`.
+Run `./bin/waydaw <app> stop` to recover any app that reports
+`session=recovery-required`, using the checkout recorded by that app.
+
+`./bin/install-waydaw-desktop --uninstall-bome` removes the managed Bome entry.
+`./bin/install-waydaw-desktop --uninstall-fl-studio` removes the FL Studio entry.
+To revert the entire rollout, uninstall the managed entries, then use the prior
+checkout and reinstall its desktop entries from that checkout. The Bome
+installation in the older Live prefix is available to that checkout. Preserve
+both copies of Bome's settings and keep registration files in private storage.

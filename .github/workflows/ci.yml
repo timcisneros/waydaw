@@ -22,9 +22,9 @@ jobs:
       - name: Check supported launcher scripts
         run: |
           shellcheck --severity=warning --exclude=SC1090,SC1091 \
-            bin/waydaw bin/waydaw-desktop bin/install-waydaw-desktop bin/fl-studio bin/session bin/kill-session \
+            bin/waydaw bin/waydaw-desktop bin/install-waydaw-desktop bin/fl-studio bin/bome-session bin/session bin/kill-session \
             bin/kill-system-session bin/ableton-proton-cleanup \
-            bin/verify-proton-runner-mode config/prefix-safety.sh config/validated-runtime.sh config/session-lifecycle.sh config/bome.sh config/midi.sh config/authorization.sh \
+            bin/verify-proton-runner-mode config/prefix-safety.sh config/validated-runtime.sh config/session-lifecycle.sh config/prefix-app-session.sh config/bome.sh config/midi.sh config/authorization.sh \
             bin/midi-route-inspect bin/midi-route-example bin/apply-live-routes bin/clear-live-routes bin/bome-validation-check bin/bome-validation-route bin/launchpad-route-temp bin/launchpad-unroute-temp \
             bin/ableton bin/bome bin/ableton-proton-normalize-placement \
             config/ableton-runner.sh config/fl-studio-runner.sh bin/ableton-kwin-decoration-controller \

@@ -4,8 +4,16 @@ set -euo pipefail
 config_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 wine="$1" executable="$2" startup_dir="$3" native="$4" observe="$5"
 cd -- "${executable%/*}"
+project="${6:-}"
+args=()
+if [[ -n "$project" ]]; then
+  windows_project="$(timeout --kill-after=1 8 "$wine" winepath.exe -w "$project")"
+  windows_project="${windows_project%$'\r'}"
+  [[ -n "$windows_project" && "$windows_project" != *$'\n'* ]] || exit 1
+  args=("$windows_project")
+fi
 if [[ "$observe" == 0 ]]; then
-  exec "$wine" "$executable"
+  exec "$wine" "$executable" "${args[@]}"
 fi
 
 wine_command=("$wine")
@@ -19,7 +27,7 @@ exec 8<>"$startup_dir/ready"
     printf 'WARN: startup paint observer did not acknowledge launch; opening FL Studio.\n' >&2
   fi
   exec 8>&-
-  exec "${wine_command[@]}" "$executable"
+  exec "${wine_command[@]}" "$executable" "${args[@]}"
 ) &
 app=$!
 startup_logs="$WINEPREFIX/drive_c/users/${HOME##*/}/Documents/Image-Line/FL Studio/Support/Logs/Startup"

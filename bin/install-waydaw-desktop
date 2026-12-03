@@ -23,10 +23,12 @@ dedicated = 'com.timcis.WayDAW.desktop'
 ableton = 'wine/Programs/Ableton Live 12 Suite.desktop'
 authorization = 'com.timcis.WayDAW.Authorization.desktop'
 fl_studio = 'com.timcis.WayDAW.FLStudio.desktop'
+bome = 'com.timcis.WayDAW.Bome.desktop'
 fl_studio_icon = applications.parent / 'waydaw/icons/fl-studio.png'
 wine_authorization = {'wine-protocol-ableton.desktop': '%u', 'wine-extension-auz.desktop': '%f'}
-if mode not in ('--install', '--print', '--uninstall', '--install-fl-studio', '--uninstall-fl-studio'):
-    raise SystemExit('Usage: install-waydaw-desktop [--install|--print|--uninstall|--install-fl-studio|--uninstall-fl-studio]')
+if mode not in ('--install', '--print', '--uninstall', '--install-fl-studio', '--uninstall-fl-studio',
+                '--install-bome', '--uninstall-bome'):
+    raise SystemExit('Usage: install-waydaw-desktop [--install|--print|--uninstall|--install-fl-studio|--uninstall-fl-studio|--install-bome|--uninstall-bome]')
 if any(c in root for c in '\n\r'):
     raise SystemExit('Checkout path must not contain newlines.')
 def argument(value):
@@ -41,6 +43,18 @@ def desktop_string(value):
 
 launcher = argument(root + '/bin/waydaw-desktop')
 waydaw_launcher = f'env WAYDAW_DESKTOP_LAUNCHER=waydaw {launcher}'
+
+def app_actions(app, name):
+    return f'''
+[Desktop Action Status]
+Name=Show {name} status
+Exec={launcher} {app} status
+
+[Desktop Action Stop]
+Name=Stop {name} (unsaved work may be lost)
+Exec={launcher} {app} stop
+'''
+
 entry = f'''[Desktop Entry]
 Type=Application
 Name=WayDAW
@@ -49,7 +63,7 @@ Exec={waydaw_launcher} start
 Icon=audio-x-generic
 Terminal=false
 Categories=AudioVideo;Audio;
-Actions=FullSession;Check;Stop;
+Actions=FullSession;Check;Status;Stop;
 
 [Desktop Action FullSession]
 Name=Start with Bome
@@ -59,10 +73,7 @@ Exec={waydaw_launcher} start --with-bome
 Name=Check environment
 Exec={launcher} check
 
-[Desktop Action Stop]
-Name=Stop session (unsaved work may be lost)
-Exec={launcher} stop
-'''
+''' + app_actions('ableton', 'Ableton Live')
 authorization_entry = f'''[Desktop Entry]
 Type=Application
 Name=WayDAW Ableton authorization
@@ -151,9 +162,10 @@ def refresh_mime_cache():
     if applications.is_dir() and shutil.which('update-desktop-database'):
         subprocess.run(['update-desktop-database', str(applications)], check=True)
 
-if mode in ('--uninstall', '--uninstall-fl-studio'):
+if mode in ('--uninstall', '--uninstall-fl-studio', '--uninstall-bome'):
+    selected = {'--uninstall-fl-studio': fl_studio, '--uninstall-bome': bome}.get(mode)
     for name, installed in list(record['installed'].items()):
-        if mode == '--uninstall-fl-studio' and name != fl_studio:
+        if selected is not None and name != selected:
             continue
         destination = applications / name
         current = read_file(destination)
@@ -255,7 +267,20 @@ Icon={icon_value}
 StartupWMClass=fl64.exe
 Terminal=false
 Categories=AudioVideo;Audio;
-'''}
+Actions=Status;Stop;
+''' + app_actions('fl-studio', 'FL Studio')}
+elif mode == '--install-bome':
+    entries = {bome: f'''[Desktop Entry]
+Type=Application
+Name=Bome MIDI Translator Pro (WayDAW)
+Comment=Bome MIDI Translator Pro in a dedicated Wine prefix
+Exec={launcher} bome start
+Icon=audio-midi
+StartupWMClass=miditranslator.exe
+Terminal=false
+Categories=AudioVideo;Audio;
+Actions=Status;Stop;
+''' + app_actions('bome', 'Bome')}
 else:
     entries = {dedicated: entry, authorization: authorization_entry}
     original = read_file(applications / ableton)

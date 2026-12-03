@@ -7,9 +7,15 @@ log_root="${XDG_STATE_HOME:-$HOME/.local/state}/waydaw/desktop"
 mkdir -p "$log_root"
 log_file="$(mktemp "$log_root/$(date +%Y%m%d-%H%M%S)-XXXXXX.log")"
 command="${1:-start}"
+recovery='waydaw ableton stop'
+case "$command" in
+  ableton|fl-studio|bome)
+    recovery="waydaw $command stop"
+    command="${2:-start}" ;;
+esac
 launching=0
 case "$command" in
-  start|fl-studio) launching=1 ;;
+  start) launching=1 ;;
 esac
 result=0
 "$ROOT_DIR/bin/waydaw" "$@" >"$log_file" 2>&1 || result=$?
@@ -42,7 +48,7 @@ if [[ "$result" != 0 ]]; then
       "application-exit:$result:"*) application_exit="${desktop_reason#"application-exit:$result:"}" ;;
       "reported-runtime-failure:$result"|cancelled)
         if [[ "$cleanup_failed" == 1 ]]; then
-          diagnosis='Session cleanup failed. Run waydaw stop to retry.'
+          diagnosis="Session cleanup failed. Run $recovery to retry."
           cleanup_failed=0
         fi
         ;;
@@ -76,7 +82,7 @@ if [[ "$result" != 0 ]]; then
   fi
   diagnosis="${diagnosis:-$application_exit}"
   if [[ "$cleanup_failed" == 1 ]]; then
-    diagnosis="${diagnosis:+$diagnosis$'\n\n'}Session cleanup failed. Run waydaw stop to retry."
+    diagnosis="${diagnosis:+$diagnosis$'\n\n'}Session cleanup failed. Run $recovery to retry."
   fi
   message="WayDAW could not complete '$command'. See Details or the log: $details_log"
   if [[ -n "$diagnosis" ]]; then message="$diagnosis"$'\n\n'"See Details or the log: $details_log"; fi
@@ -85,11 +91,11 @@ if [[ "$result" != 0 ]]; then
   elif command -v notify-send >/dev/null; then
     notify-send --app-name=WayDAW --urgency=critical WayDAW "$message" || true
   fi
-elif [[ "$result" == 0 && "$command" == check ]]; then
+elif [[ "$result" == 0 && ( "$command" == check || "$command" == status ) ]]; then
   if command -v kdialog >/dev/null; then
-    kdialog --title 'WayDAW environment check' --textbox "$log_file" || true
+    kdialog --title "WayDAW $command" --textbox "$log_file" || true
   elif command -v notify-send >/dev/null; then
-    notify-send --app-name=WayDAW WayDAW "Environment check passed. Log: $log_file" || true
+    notify-send --app-name=WayDAW WayDAW "$(cat "$log_file")" || true
   fi
 fi
 exit "$result"

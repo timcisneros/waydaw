@@ -8,6 +8,7 @@ docs/*
 !docs/ableton-system-wine-baseline-next.md
 !docs/production-readiness.md
 !docs/midi-routing.md
+!docs/independent-apps.md
 !docs/component-validation-20261118.md
 !docs/reliability-validation-20261118.md
 tests/__pycache__/

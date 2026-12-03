@@ -42,6 +42,12 @@ class GuardedSessionTests(unittest.TestCase):
         bome = self.prefix / "drive_c/Program Files/Bome MIDI Translator Pro/MIDITranslator.exe"
         bome.parent.mkdir(parents=True)
         bome.touch()
+        self.bome_prefix = self.home / "WinePrefixes/bome-waydaw"
+        (self.bome_prefix / "drive_c/windows/system32").mkdir(parents=True)
+        (self.bome_prefix / "system.reg").touch()
+        self.bome_exe = self.bome_prefix / bome.relative_to(self.prefix)
+        self.bome_exe.parent.mkdir(parents=True)
+        self.bome_exe.touch()
         shim = self.root / ".local-tools/ableton-sizing-shim/version.dll"
         shim.parent.mkdir(parents=True)
         shim.write_bytes(b"MZfixture shim")
@@ -82,7 +88,33 @@ class GuardedSessionTests(unittest.TestCase):
         # Registered after temp.cleanup so processes are gone before deletion.
         self.addCleanup(self.finish_fixture)
         self.script(self.fake / "pw-jack", 'printf "pw-jack:%s\\n" "$*" >> "$TEST_EVENTS"\nexec "$@"')
-        self.script(self.fake / "systemctl", 'exit "${TEST_PIPEWIRE_FAIL:-0}"')
+        self.script(self.fake / "systemctl", '''
+if [[ "${@: -1}" == waydaw-bome-*.service ]]; then
+    record="$XDG_RUNTIME_DIR/${@: -1}"
+    [[ -s "$record" ]] || exit 3
+    read -r pid < "$record"
+    [[ -r "/proc/$pid/stat" ]] && [[ "$(ps -p "$pid" -o stat=)" != Z* ]]
+    exit
+fi
+exit "${TEST_PIPEWIRE_FAIL:-0}"
+''')
+        service = self.fake / "systemd-run"
+        service.write_text('''#!/usr/bin/python3
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+args = iter(sys.argv[1:])
+unit = next(arg.removeprefix('--unit=') for arg in args if arg.startswith('--unit='))
+command = [arg for arg in args if not arg.startswith('--setenv=')]
+runtime = Path(os.environ['XDG_RUNTIME_DIR'])
+with (runtime / unit).with_suffix('.log').open('w') as log:
+    child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log,
+                             stderr=subprocess.STDOUT, start_new_session=True)
+(runtime / unit).write_text(f'{child.pid}\\n')
+''')
+        service.chmod(0o755)
         self.script(self.fake / "notify-send", 'printf "notification:%s\\n" "$*" >> "$TEST_EVENTS"')
         self.script(self.fake / "pgrep", '[[ "${TEST_BRIDGE_EXISTING:-0}" == 1 ]]')
         self.script(self.fake / "a2jmidid", '''
@@ -130,6 +162,11 @@ if [[ "$1" == *MIDITranslator* ]]; then
   fi
   [[ "${TEST_BOME_EXIT:-hold}" == hold ]] || exit "$TEST_BOME_EXIT"
   [[ -z "$ready" ]] || printf 'ready\\n' > "$ready"
+  if [[ "$WINEPREFIX" == */bome-waydaw ]]; then
+    while [[ ! -e "$TEST_BOME_STOP" ]]; do sleep 0.03; done
+    status="${TEST_BOME_RUNTIME_EXIT:-0}"
+    exit "${status/hold/0}"
+  fi
   if [[ "${TEST_BOME_RUNTIME_EXIT:-hold}" != hold ]]; then
     while [[ ! -e "$TEST_BOME_STOP" && ! -e "$TEST_STOP" ]]; do sleep 0.03; done
     [[ ! -e "$TEST_BOME_STOP" ]] || exit "$TEST_BOME_RUNTIME_EXIT"
@@ -300,7 +337,7 @@ while not Path(os.environ["TEST_STOP"]).exists():
         process = self.launch("--with-bome", **self.authorization_receiver())
         self.wait_for(lambda: "authorization_receiver_ready" in self.event_text(), process)
         runtime = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw"
-        owners = {name: (runtime / (name + ".state")).read_bytes() for name in ("ableton", "bome")}
+        owners = {name: (runtime / (name + ".state")).read_bytes() for name in ("ableton", "bome-session")}
         before = self.snapshot()
         marker = self.home / "must-not-execute"
         uri = f"ableton://authorize?license_id=fixture&session_id=private-fixture-$(touch {marker})"
@@ -669,12 +706,12 @@ exec "$@"
         helper.unlink()
         result = self.run_command("check", "--with-bome")
         self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn("readiness helper missing", result.stdout)
+        self.assertIn("compat/waydaw-launch/build.sh", result.stdout)
         helper.write_bytes(b"MZfixture helper")
         (self.runner / "winepath").unlink()
         result = self.run_command("check", "--with-bome")
         self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn("winepath is missing", result.stdout)
+        self.assertIn("Restore the pinned Proton runner", result.stdout)
         self.assertNotIn("wine:", self.event_text())
 
     def test_controller_failure_blocks_wine_and_cleans_up(self):
@@ -954,7 +991,7 @@ exec "$@"
     def test_regression_stop_survives_logger_exit(self):
         logger = self.home / "logger-pid"
         self.script(self.fake / "tee", '''
-if [[ "$*" == *session.log* ]]; then printf '%s' "$$" > "$TEST_LOGGER"; fi
+if [[ "$*" == *session.log* && "$*" != *-BOME-* ]]; then printf '%s' "$$" > "$TEST_LOGGER"; fi
 exec /usr/bin/tee "$@"
 ''')
         process = self.launch(TEST_WINE_HOLD="1", TEST_LOGGER=str(logger))
@@ -970,7 +1007,7 @@ exec /usr/bin/tee "$@"
         gate, release = self.home / "bome-starting", self.home / "bome-release"
         logger = self.home / "logger-pid"
         self.script(self.fake / "tee", '''
-if [[ "$*" == *session.log* ]]; then printf '%s' "$$" > "$TEST_LOGGER"; fi
+if [[ "$*" == *session.log* && "$*" != *-BOME-* ]]; then printf '%s' "$$" > "$TEST_LOGGER"; fi
 exec /usr/bin/tee "$@"
 ''')
         process = self.launch("--with-bome", TEST_BOME_INITIALIZING=str(gate),
@@ -985,597 +1022,59 @@ exec /usr/bin/tee "$@"
         self.assertNotIn("Ableton Live 12 Suite.exe:", self.event_text())
         self.assertIn("session_exit=141 cleanup_exit=0", self.session_log_text())
         self.assertIn("session=stopped", self.run_command("status").stdout)
-
-    def test_bome_uses_same_prefix_and_is_stopped(self):
-        process = self.launch("--with-bome", TEST_WINE_HOLD="1")
-        self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), process)
-        self.assertIn("wine:" + str(self.prefix) + ":" + str(self.prefix / "drive_c/Program Files/Bome MIDI Translator Pro/MIDITranslator.exe"), self.event_text())
-        bome_event = next(line for line in self.event_text().splitlines()
-                          if line.startswith("wine:") and "MIDITranslator.exe" in line)
-        self.assertIn("wayland=unset", bome_event)
-        result = self.run_command("stop")
-        self.assertEqual(result.returncode, 0, result.stdout)
-        process.communicate(timeout=8)
-
-    def enable_controller_relay(self, on_stop):
-        config = Path(self.env["XDG_CONFIG_HOME"]) / "waydaw"
-        config.mkdir(parents=True, exist_ok=True)
-        (config / "controller-relay").touch()
-        relay = self.root / ".local-tools/waydaw-midi/relay"
-        relay.parent.mkdir(parents=True, exist_ok=True)
-        self.script(relay, on_stop + '''
-echo controller_relay=ready
-while :; do sleep 0.03; done
-''')
-
-    def test_controller_relay_releases_before_live_and_bome_stop(self):
-        self.enable_controller_relay('''
-release() {
-    for receiver in ableton bome; do
-        if read -r owner < "$XDG_RUNTIME_DIR/waydaw/$receiver.state" && kill -0 "$owner"; then
-            printf 'relay-release:%s\\n' "$receiver" >> "$TEST_EVENTS"
-        fi
-    done
-    exit 143
-}
-trap release TERM
-''')
-        for crash in (False, True):
-            with self.subTest(crash=crash):
-                self.events.unlink(missing_ok=True)
-                self.stop.unlink(missing_ok=True)
-                process = self.launch("--with-bome", TEST_WINE_HOLD="1")
-                self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), process)
-                if crash:
-                    process.kill()
-                    process.wait(timeout=3)
-                stopped = self.run_command("stop")
-                self.assertEqual(stopped.returncode, 0, stopped.stdout)
-                process.communicate(timeout=4)
-                releases = [line for line in self.event_text().splitlines() if line.startswith("relay-release:")]
-                self.assertEqual(releases, ["relay-release:ableton", "relay-release:bome"])
-                self.assertIn("session=stopped", self.run_command("status").stdout)
-
-    def test_status_reports_missing_controller_relay_without_result(self):
-        self.enable_controller_relay("")
-        process = self.launch(TEST_WINE_HOLD="1")
-        self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), process)
-        runtime = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw"
-        receipt = runtime / "controller-relay.state"
-        owner = int(receipt.read_text().splitlines()[0])
-        log_dir = Path((runtime / "session.state").read_text().splitlines()[4]).parent
-        self.assertIn("session=running", self.run_command("status").stdout)
-        os.killpg(owner, signal.SIGKILL)
-        self.wait_for(lambda: self.process_birth(owner) is None, process)
-        self.assertFalse((log_dir / "controller-relay.result").exists())
-        self.wait_for(lambda: "notification:" in self.event_text(), process)
-        self.assertIn("no verified process owner or exit result", self.session_log_text())
-        for receipt_present in (True, False):
-            with self.subTest(receipt_present=receipt_present):
-                if not receipt_present:
-                    receipt.unlink()
-                status = self.run_command("status").stdout
-                self.assertIn("session=degraded", status)
-                self.assertIn("controller_relay=failed", status)
-                self.assertIsNone(process.poll())
-        stopped = self.run_command("stop")
-        self.assertEqual(stopped.returncode, 0, stopped.stdout)
-        process.communicate(timeout=5)
-        self.assertEqual(process.returncode, 143)
-        self.assertEqual(self.event_text().count("notification:"), 1)
-
-    def test_controller_relay_exit_warns_once_and_leaves_live_open(self):
-        gate = self.home / "relay-exit"
-        self.env["TEST_RELAY_EXIT"] = str(gate)
-        self.enable_controller_relay("")
-        relay = self.root / ".local-tools/waydaw-midi/relay"
-        self.script(relay, '''
-echo controller_relay=ready
-while [[ ! -e "$TEST_RELAY_EXIT" ]]; do sleep .03; done
-exit 23
-''')
-        for live_exit, expected in (("0", 1), ("17", 17)):
-            with self.subTest(live_exit=live_exit):
-                for marker in (self.events, self.stop, gate):
-                    marker.unlink(missing_ok=True)
-                process = self.launch(TEST_WINE_HOLD="1", TEST_WINE_FINAL_EXIT=live_exit)
-                self.wait_for(lambda: "wine:" in self.event_text(), process)
-                gate.touch()
-                self.wait_for(lambda: "notification:" in self.event_text(), process)
-                self.assertIn("MIDI controller relay exited unexpectedly (exit=23)", self.session_log_text())
-                self.assertIn("Live remains open so you can save", self.event_text())
-                self.assertIn("controller_relay=failed", self.run_command("status").stdout)
-                self.assertIsNone(process.poll())
-                self.assertNotIn("wineserver:", self.event_text())
-                self.stop.touch()
-                process.communicate(timeout=5)
-                self.assertEqual(process.returncode, expected)
-                self.assertEqual(self.event_text().count("notification:"), 1)
-                self.assertIn("session=stopped", self.run_command("status").stdout)
+        self.assertIn("session=running", self.run_command("bome", "status").stdout)
+        self.assertEqual(self.run_command("bome", "stop").returncode, 0)
 
     def test_bome_preflight_and_launcher_accept_same_alternate_filename(self):
-        directory = self.prefix / "drive_c/Program Files/Bome MIDI Translator Pro"
+        directory = self.bome_prefix / "drive_c/Program Files/Bome MIDI Translator Pro"
         executable = directory / "Bome MIDI Translator Pro.exe"
         (directory / "MIDITranslator.exe").rename(executable)
         before = self.snapshot()
-        checked = self.run_command("check", "--with-bome")
+        checked = self.run_command("bome", "check")
         self.assertEqual(checked.returncode, 0, checked.stdout)
         self.assertEqual(self.snapshot(), before)
-        launched = self.run_command(executable="bome", env={"WAYDAW_ABLETON_RUNNER": "proton-exp"})
+        launched = self.run_command(executable="bome", env={"WAYDAW_BOME_DEDICATED": "1", "TEST_BOME_EXIT": "0"})
         self.assertEqual(launched.returncode, 0, launched.stdout)
-        self.assertIn("wine:" + str(self.prefix) + ":" + str(executable), self.event_text())
+        self.assertIn("wine:" + str(self.bome_prefix) + ":" + str(executable), self.event_text())
 
     def test_bome_preflight_rejects_executable_symlink_outside_prefix(self):
-        executable = self.prefix / "drive_c/Program Files/Bome MIDI Translator Pro/MIDITranslator.exe"
+        executable = self.bome_prefix / "drive_c/Program Files/Bome MIDI Translator Pro/MIDITranslator.exe"
         outside = self.home / "outside-bome.exe"
         outside.touch()
         executable.unlink()
         executable.symlink_to(outside)
-        checked = self.run_command("check", "--with-bome")
+        checked = self.run_command("bome", "check")
         self.assertNotEqual(checked.returncode, 0, checked.stdout)
         self.assertIn("Bome executable escapes", checked.stdout)
         self.assertNotIn("wine:", self.event_text())
 
     def test_bome_discovery_rejects_installers_and_backup_executables(self):
-        (self.prefix / "drive_c/Program Files/Bome MIDI Translator Pro/MIDITranslator.exe").unlink()
-        directory = self.prefix / "drive_c/users/fixture/Downloads"
+        (self.bome_prefix / "drive_c/Program Files/Bome MIDI Translator Pro/MIDITranslator.exe").unlink()
+        directory = self.bome_prefix / "drive_c/users/fixture/Downloads"
         directory.mkdir(parents=True)
         for name in ("MIDITranslatorPro1.9.2_Full_Windows.exe", "Bome MIDI Translator Pro Setup.exe", "MIDITranslator.backup.exe"):
             with self.subTest(name=name):
                 candidate = directory / name
                 candidate.touch()
-                checked = self.run_command("check", "--with-bome")
+                checked = self.run_command("bome", "check")
                 self.assertNotEqual(checked.returncode, 0, checked.stdout)
-                launched = self.run_command(executable="bome", env={"WAYDAW_ABLETON_RUNNER": "proton-exp"})
+                launched = self.run_command(executable="bome", env={"WAYDAW_BOME_DEDICATED": "1"})
                 self.assertNotEqual(launched.returncode, 0, launched.stdout)
                 self.assertNotIn("wine:", self.event_text())
                 candidate.unlink()
 
     def test_bome_discovery_rejects_ambiguous_nonstandard_installations(self):
-        (self.prefix / "drive_c/Program Files/Bome MIDI Translator Pro/MIDITranslator.exe").unlink()
+        (self.bome_prefix / "drive_c/Program Files/Bome MIDI Translator Pro/MIDITranslator.exe").unlink()
         for folder in ("Custom Bome", "Old Bome"):
-            candidate = self.prefix / "drive_c" / folder / "MIDITranslator.exe"
+            candidate = self.bome_prefix / "drive_c" / folder / "MIDITranslator.exe"
             candidate.parent.mkdir()
             candidate.touch()
-        result = self.run_command("check", "--with-bome")
+        result = self.run_command("bome", "check")
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("Multiple Bome executables", result.stdout)
         self.assertNotIn("wine:", self.event_text())
 
-    def test_bome_runtime_failure_warns_once_and_preserves_ableton(self):
-        process = self.launch("--with-bome", TEST_WINE_HOLD="1", TEST_BOME_RUNTIME_EXIT="23")
-        self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), process)
-        self.bome_stop.touch()
-        self.wait_for(lambda: "session=degraded" in self.run_command("status").stdout, process)
-        self.wait_for(lambda: "notification:" in self.event_text(), process)
-        status = self.run_command("status").stdout
-        self.assertIn("bome=failed", status)
-        self.assertIn("bome_exit=23", status)
-        self.assertIsNone(process.poll())
-        self.assertNotIn("wineserver:", self.event_text())
-        self.assertIn("Ableton remains open", self.session_log_text())
-        for _ in range(3):
-            self.assertIn("session=degraded", self.run_command("status").stdout)
-        self.assertEqual(self.event_text().count("notification:"), 1)
-        self.stop.touch()
-        process.communicate(timeout=8)
-        self.assertEqual(process.returncode, 23)
-        self.assertIn("session_exit=23 cleanup_exit=0", self.session_log_text())
-        self.assertIn("session=stopped", self.run_command("status").stdout)
-        self.stop.unlink()
-        self.assertEqual(self.run_command("start").returncode, 0)
-
-    def test_bome_normal_quit_keeps_ableton_open_without_error_alert(self):
-        process = self.launch("--with-bome", TEST_WINE_HOLD="1", TEST_BOME_RUNTIME_EXIT="0")
-        self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), process)
-        self.bome_stop.touch()
-        self.wait_for(lambda: "bome=stopped" in self.run_command("status").stdout, process)
-        self.assertIn("session=running", self.run_command("status").stdout)
-        self.assertIsNone(process.poll())
-        self.assertNotIn("notification:", self.event_text())
-        self.assertNotIn("wineserver:", self.event_text())
-        self.stop.touch()
-        process.communicate(timeout=8)
-        self.assertEqual(process.returncode, 0)
-
-    def test_bome_runtime_failure_preserves_ableton_error_code(self):
-        process = self.launch("--with-bome", TEST_WINE_HOLD="1", TEST_WINE_FINAL_EXIT="17", TEST_BOME_RUNTIME_EXIT="23")
-        self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), process)
-        self.bome_stop.touch()
-        self.wait_for(lambda: "session=degraded" in self.run_command("status").stdout, process)
-        self.stop.touch()
-        process.communicate(timeout=8)
-        self.assertEqual(process.returncode, 17)
-
-    def test_bome_runtime_alert_failure_does_not_close_ableton(self):
-        self.script(self.fake / "notify-send", 'printf "notification-failed\\n" >> "$TEST_EVENTS"; exit 7')
-        process = self.launch("--with-bome", TEST_WINE_HOLD="1", TEST_BOME_RUNTIME_EXIT="23")
-        self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), process)
-        self.bome_stop.touch()
-        self.wait_for(lambda: "notification-failed" in self.event_text(), process)
-        self.assertIsNone(process.poll())
-        self.assertIn("session=degraded", self.run_command("status").stdout)
-        self.assertNotIn("wineserver:", self.event_text())
-        stopped = self.run_command("stop")
-        self.assertEqual(stopped.returncode, 0, stopped.stdout)
-        process.communicate(timeout=8)
-        self.assertEqual(process.returncode, 143)
-
-    def test_bome_runtime_owner_loss_is_reported_without_closing_ableton(self):
-        process = self.launch("--with-bome", TEST_WINE_HOLD="1", TEST_BOME_RUNTIME_EXIT="0")
-        self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), process)
-        state = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw/bome.state"
-        owner = int(state.read_text().splitlines()[0])
-        children = [int(pid) for pid in Path(f"/proc/{owner}/task/{owner}/children").read_text().split()]
-        os.kill(owner, signal.SIGKILL)
-        self.wait_for(lambda: "session=degraded" in self.run_command("status").stdout, process)
-        self.assertIn("bome_exit=1", self.run_command("status").stdout)
-        self.wait_for(lambda: "process owner exited without a result" in self.session_log_text(), process)
-        self.assertIn("process owner exited without a result", self.session_log_text())
-        self.assertIsNone(process.poll())
-        self.assertNotIn("wineserver:", self.event_text())
-        self.bome_stop.touch()
-        self.wait_for(lambda: all(self.process_birth(pid) is None for pid in children), process)
-        self.stop.touch()
-        process.communicate(timeout=8)
-        self.assertEqual(process.returncode, 1)
-
-    def test_bome_invalid_runtime_result_is_a_reported_failure(self):
-        process = self.launch("--with-bome", TEST_WINE_HOLD="1")
-        self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), process)
-        state = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw/session.state"
-        log_dir = Path(state.read_text().splitlines()[4]).parent
-        (log_dir / "bome.result").write_text("invalid exit status\n")
-        self.wait_for(lambda: "session=degraded" in self.run_command("status").stdout, process)
-        self.wait_for(lambda: "notification:" in self.event_text(), process)
-        self.assertIn("bome_exit=1", self.run_command("status").stdout)
-        self.assertIsNone(process.poll())
-        self.stop.touch()
-        process.communicate(timeout=8)
-        self.assertEqual(process.returncode, 1)
-
-    def test_bome_owner_loss_after_recent_check_is_reported_at_live_close(self):
-        gate = self.home / "bome-check"
-        release = self.home / "release-bome-check"
-        self.releases.add(release)
-        self.env.update(TEST_BOME_CHECK=str(gate), TEST_BOME_CHECK_RELEASE=str(release))
-        launcher = self.root / "bin/waydaw"
-        check = ('    if waydaw_same_process "$bome_pid" "$bome_birth" "$bome_pid"'
-                 ' && [[ ! -f "$result_file" ]]; then\n')
-        code = launcher.read_text()
-        self.assertEqual(code.count(check), 1)
-        # Hold the first successful identity check until Live's result exists.
-        # Keep the next polling deadline in the future on slow runners.
-        launcher.write_text(code.replace(check, check + '''
-      if [[ ! -f "$TEST_BOME_CHECK" ]]; then
-        bome_owner_check=$((SECONDS + 60))
-        touch "$TEST_BOME_CHECK"
-        while [[ ! -f "$TEST_BOME_CHECK_RELEASE" ]]; do sleep .02; done
-      fi
-'''))
-        self.script(self.fake / "kdialog", 'printf "dialog:%s\\n" "$*" >> "$TEST_EVENTS"')
-        launch = self.start_command("start", "--with-bome", executable="waydaw-desktop",
-                                    env={"TEST_WINE_HOLD": "1"})
-        self.wait_for(gate.exists, launch)
-        runtime = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw"
-        owner, birth, _ = (runtime / "bome.state").read_text().splitlines()
-        owner_pid = int(owner)
-        self.assertEqual(self.fixture_processes().get(owner_pid), birth)
-        self.assertEqual(os.getpgid(owner_pid), owner_pid)
-        log_dir = Path((runtime / "session.state").read_text().splitlines()[4]).parent
-        os.killpg(owner_pid, signal.SIGKILL)
-        self.wait_for(lambda: self.process_birth(owner_pid) is None, launch)
-        self.stop.touch()
-        self.wait_for((log_dir / "ableton.result").is_file, launch)
-        self.assertFalse((log_dir / "bome.result").exists())
-        release.touch()
-        launch.communicate(timeout=7)
-        self.assertEqual(launch.returncode, 1)
-        self.assertIn("session_exit=1 cleanup_exit=0", self.session_log_text())
-        self.assertIn("Bome monitoring failed: its process owner exited without a result", self.event_text())
-        self.assertIn("--detailederror", self.event_text())
-        self.assertNotIn("notification:", self.event_text())
-        self.assertIn("session=stopped", self.run_command("status").stdout)
-
-    def test_bome_result_published_during_final_ownership_check_is_reported(self):
-        gate, release, close_live = [self.home / name for name in
-                                     ("final-bome-check", "release-bome-check", "close-live")]
-        self.releases.add(release)
-        self.env.update(TEST_BOME_CHECK=str(gate), TEST_BOME_CHECK_RELEASE=str(release),
-                        TEST_LIVE_CLOSE=str(close_live))
-        launcher = self.root / "bin/waydaw"
-        check = '    if waydaw_same_process "$bome_pid" "$bome_birth" "$bome_pid"'
-        code = launcher.read_text()
-        self.assertEqual(code.count(check), 1)
-        launcher.write_text(code.replace(check, '''
-    if [[ "$closing" == 1 ]]; then
-      touch "$TEST_BOME_CHECK"
-      while [[ ! -f "$TEST_BOME_CHECK_RELEASE" ]]; do sleep .02; done
-    fi
-''' + check))
-        wine = self.runner / "wine"
-        code = wine.read_text()
-        wait = 'while [[ ! -e "$TEST_STOP" ]]; do sleep 0.05; done'
-        self.assertEqual(code.count(wait), 1)
-        wine.write_text(code.replace(wait, '''
-finish="$TEST_STOP"
-if [[ "$*" == *'Ableton Live 12 Suite.exe'* ]]; then finish="$TEST_LIVE_CLOSE"; fi
-while [[ ! -e "$finish" ]]; do sleep .05; done
-'''))
-        self.script(self.fake / "kdialog", 'printf "dialog:%s\\n" "$*" >> "$TEST_EVENTS"')
-        launch = self.start_command("start", "--with-bome", executable="waydaw-desktop",
-                                    env={"TEST_WINE_HOLD": "1", "TEST_BOME_RUNTIME_EXIT": "23"})
-        self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), launch)
-        state = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw/session.state"
-        log_dir = Path(state.read_text().splitlines()[4]).parent
-        close_live.touch()
-        self.wait_for(gate.exists, launch)
-        result = log_dir / "bome.result"
-        self.assertFalse(result.exists())
-        self.bome_stop.touch()
-        self.wait_for(result.is_file, launch)
-        self.assertEqual(result.read_text().strip(), "23")
-        release.touch()
-        launch.communicate(timeout=7)
-        self.assertEqual(launch.returncode, 23)
-        self.assertIn("session_exit=23 cleanup_exit=0", self.session_log_text())
-        self.assertIn("--detailederror", self.event_text())
-        self.assertIn("Bome exited with code 23", self.event_text())
-        self.assertNotIn("notification:", self.event_text())
-
-    def test_bome_status_falls_back_when_health_publication_fails(self):
-        self.script(self.fake / "mv", '''
-[[ "${@: -1}" != */bome.exit ]] || exit 1
-exec /usr/bin/mv "$@"
-''')
-        process = self.launch("--with-bome", TEST_WINE_HOLD="1", TEST_BOME_RUNTIME_EXIT="23")
-        self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), process)
-        state = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw/session.state"
-        log_dir = Path(state.read_text().splitlines()[4]).parent
-        self.bome_stop.touch()
-        self.wait_for(lambda: "notification:" in self.event_text(), process)
-        self.assertFalse((log_dir / "bome.exit").exists())
-        self.assertEqual((log_dir / "bome.result").read_text().strip(), "23")
-        before_prefix = self.snapshot()
-        before_events = self.event_text()
-        runtime = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw"
-        before_records = {str(path): path.read_bytes() for directory in (runtime, log_dir)
-                          for path in directory.iterdir() if path.is_file()}
-        result = self.run_command("status")
-        self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn("session=degraded", result.stdout)
-        self.assertIn("bome=failed", result.stdout)
-        self.assertIn("bome_exit=23", result.stdout)
-        self.assertEqual(self.snapshot(), before_prefix)
-        self.assertEqual(self.event_text(), before_events)
-        self.assertEqual({str(path): path.read_bytes() for directory in (runtime, log_dir)
-                          for path in directory.iterdir() if path.is_file()}, before_records)
-        self.assertIsNone(process.poll())
-        self.assertNotIn("wineserver:", self.event_text())
-        self.stop.touch()
-        process.communicate(timeout=8)
-        self.assertEqual(process.returncode, 23)
-
-    def test_bome_status_reports_normal_quit_without_health_record(self):
-        self.script(self.fake / "mv", '''
-[[ "${@: -1}" != */bome.exit ]] || exit 1
-exec /usr/bin/mv "$@"
-''')
-        process = self.launch("--with-bome", TEST_WINE_HOLD="1", TEST_BOME_RUNTIME_EXIT="0")
-        self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), process)
-        self.bome_stop.touch()
-        self.wait_for(lambda: "Bome closed normally" in self.session_log_text(), process)
-        status = self.run_command("status").stdout
-        self.assertIn("session=running", status)
-        self.assertIn("bome=stopped", status)
-        self.assertIn("bome_exit=0", status)
-        self.assertNotIn("notification:", self.event_text())
-        self.assertIsNone(process.poll())
-        self.stop.touch()
-        process.communicate(timeout=8)
-        self.assertEqual(process.returncode, 0)
-
-    def test_bome_normal_exit_publication_keeps_status_healthy_and_stop_safe(self):
-        pending = self.home / "result-pending"
-        publish_release = self.home / "publish-release"
-        published = self.home / "result-published"
-        waiting_release = self.home / "waiting-release"
-        signalled = self.home / "bome-signalled"
-        self.releases.update((publish_release, waiting_release))
-        worker = self.root / "config/session-worker.py"
-        # Pause the real worker on both sides of its atomic result publication.
-        # Neither pause changes the ordering of its completion records.
-        worker.write_text(worker.read_text().replace(
-            "def publish(path, value):\n",
-            "def publish(path, value):\n"
-            "    if path.name == 'bome.result':\n"
-            "        Path(os.environ['TEST_RESULT_PENDING']).touch()\n"
-            "        while not Path(os.environ['TEST_PUBLISH_RELEASE']).exists(): time.sleep(0.02)\n"
-        ).replace(
-            "        os.replace(temporary, path)",
-            "        os.replace(temporary, path)\n"
-            "        if path.name == 'bome.result':\n"
-            "            Path(os.environ['TEST_RESULT_PUBLISHED']).touch()\n"
-            "            while not Path(os.environ['TEST_WAITING_RELEASE']).exists(): time.sleep(0.02)"
-        ).replace(
-            "        stopping = True",
-            "        stopping = True\n"
-            "        if receipt.name == 'bome.state': Path(os.environ['TEST_BOME_SIGNALLED']).touch()"
-        ))
-        process = self.launch(
-            "--with-bome", TEST_WINE_HOLD="1", TEST_BOME_RUNTIME_EXIT="0",
-            TEST_RESULT_PENDING=str(pending), TEST_PUBLISH_RELEASE=str(publish_release),
-            TEST_RESULT_PUBLISHED=str(published), TEST_WAITING_RELEASE=str(waiting_release),
-            TEST_BOME_SIGNALLED=str(signalled),
-        )
-        self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), process)
-        self.bome_stop.touch()
-        try:
-            self.wait_for(pending.exists, process)
-            status = self.run_command("status")
-            self.assertEqual(status.returncode, 0, status.stdout)
-            self.assertIn("session=running", status.stdout)
-            self.assertNotIn("bome=failed", status.stdout)
-            self.assertNotIn("notification:", self.event_text())
-            self.assertIsNone(process.poll())
-            self.assertNotIn("wineserver:", self.event_text())
-            publish_release.touch()
-            self.wait_for(published.exists, process)
-            status = self.run_command("status")
-            self.assertEqual(status.returncode, 0, status.stdout)
-            self.assertIn("session=running", status.stdout)
-            self.assertIn("bome=stopped", status.stdout)
-            self.assertIn("bome_exit=0", status.stdout)
-            self.assertNotIn("notification:", self.event_text())
-            stop = self.start_command("stop")
-            self.wait_for(signalled.exists)
-            self.assertIsNone(stop.poll())
-        finally:
-            publish_release.touch()
-            waiting_release.touch()
-        output = stop.communicate(timeout=8)[0]
-        self.assertEqual(stop.returncode, 0, output)
-        process.communicate(timeout=8)
-        self.assertEqual(process.returncode, 143)
-        self.assertNotIn("bome_stop=forced", self.session_log_text())
-        self.assertIn("cleanup_exit=0", self.session_log_text())
-        self.assertIn("session=stopped", self.run_command("status").stdout)
-
     @unittest.skipIf(os.geteuid() == 0, "root bypasses directory read permissions")
-    def test_bome_status_uses_ownership_when_session_log_directory_is_unreadable(self):
-        process = self.launch("--with-bome", TEST_WINE_HOLD="1", TEST_BOME_RUNTIME_EXIT="0")
-        self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), process)
-        runtime = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw"
-        log_dir = Path((runtime / "session.state").read_text().splitlines()[4]).parent
-        owner = int((runtime / "bome.state").read_text().splitlines()[0])
-        children = [int(pid) for pid in Path(f"/proc/{owner}/task/{owner}/children").read_text().split()]
-        mode = log_dir.stat().st_mode & 0o777
-        try:
-            log_dir.chmod(0)
-            os.kill(owner, signal.SIGKILL)
-            self.wait_for(lambda: "notification:" in self.event_text(), process)
-            result = self.run_command("status")
-            self.assertEqual(result.returncode, 0, result.stdout)
-            self.assertIn("session=degraded", result.stdout)
-            self.assertIn("bome_exit=1", result.stdout)
-            self.assertIsNone(process.poll())
-            self.assertNotIn("wineserver:", self.event_text())
-        finally:
-            log_dir.chmod(mode)
-        self.bome_stop.touch()
-        self.wait_for(lambda: all(self.process_birth(pid) is None for pid in children), process)
-        self.stop.touch()
-        process.communicate(timeout=8)
-        self.assertEqual(process.returncode, 1)
-
-    def test_bome_status_reports_lost_owner_when_health_record_cannot_be_created(self):
-        self.script(self.fake / "mktemp", '''
-[[ "$*" != *'/.bome-exit-'* ]] || exit 1
-exec /usr/bin/mktemp "$@"
-''')
-        process = self.launch("--with-bome", TEST_WINE_HOLD="1", TEST_BOME_RUNTIME_EXIT="0")
-        self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), process)
-        runtime = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw"
-        log_dir = Path((runtime / "session.state").read_text().splitlines()[4]).parent
-        owner = int((runtime / "bome.state").read_text().splitlines()[0])
-        children = [int(pid) for pid in Path(f"/proc/{owner}/task/{owner}/children").read_text().split()]
-        os.kill(owner, signal.SIGKILL)
-        self.wait_for(lambda: "notification:" in self.event_text(), process)
-        self.assertFalse((log_dir / "bome.exit").exists())
-        self.assertFalse((log_dir / "bome.result").exists())
-        status = self.run_command("status").stdout
-        self.assertIn("session=degraded", status)
-        self.assertIn("bome_exit=1", status)
-        self.assertIsNone(process.poll())
-        self.assertNotIn("wineserver:", self.event_text())
-        self.bome_stop.touch()
-        self.wait_for(lambda: all(self.process_birth(pid) is None for pid in children), process)
-        self.stop.touch()
-        process.communicate(timeout=8)
-        self.assertEqual(process.returncode, 1)
-
-    def test_bome_status_does_not_treat_unverified_ownership_as_healthy(self):
-        process = self.launch("--with-bome", TEST_WINE_HOLD="1")
-        self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), process)
-        runtime = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw"
-        receipt = runtime / "bome.state"
-        original = receipt.read_bytes()
-        unrelated = subprocess.Popen(["sleep", "30"])
-        cases = [None, b"invalid ownership\n", f"{os.getpid()}\n0\nprocess-group-v1\n".encode(),
-                 f"{unrelated.pid}\n{self.process_birth(unrelated.pid)}\nprocess-group-v1\n".encode(),
-                 original + b"waiting\n"]
-        try:
-            for record in cases:
-                with self.subTest(record=record):
-                    if record is None:
-                        receipt.unlink(missing_ok=True)
-                    else:
-                        receipt.write_bytes(record)
-                    status = self.run_command("status").stdout
-                    self.assertIn("session=degraded", status)
-                    self.assertIn("bome_exit=1", status)
-                    self.assertNotIn("notification:", self.event_text())
-                    self.assertIsNone(process.poll())
-        finally:
-            receipt.write_bytes(original)
-            self.assertIsNone(unrelated.poll())
-            unrelated.terminate()
-            unrelated.wait(timeout=2)
-        self.assertIn("session=running", self.run_command("status").stdout)
-        self.stop.touch()
-        process.communicate(timeout=8)
-        self.assertEqual(process.returncode, 0)
-
-    def test_bome_status_rejects_nonregular_health_records_without_blocking(self):
-        process = self.launch("--with-bome", TEST_WINE_HOLD="1")
-        self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), process)
-        state = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw/session.state"
-        record = Path(state.read_text().splitlines()[4]).parent / "bome.exit"
-        try:
-            record.mkdir()
-            self.assertIn("session=degraded", self.run_command("status").stdout)
-            record.rmdir()
-            os.mkfifo(record)
-            self.assertIn("session=degraded", self.run_command("status").stdout)
-        finally:
-            if record.is_dir():
-                record.rmdir()
-            else:
-                record.unlink(missing_ok=True)
-        self.assertNotIn("notification:", self.event_text())
-        self.assertIn("session=running", self.run_command("status").stdout)
-        self.stop.touch()
-        process.communicate(timeout=8)
-        self.assertEqual(process.returncode, 0)
-
-    def test_bome_status_ignores_other_session_failure_records(self):
-        stale = Path(self.env["XDG_STATE_HOME"]) / "waydaw/logs/other-session"
-        stale.mkdir(parents=True)
-        (stale / "bome.exit").write_text("23\n")
-        (stale / "bome.result").write_text("23\n")
-        (stale / "bome.ready").write_text("ready\n")
-        process = self.launch("--with-bome", TEST_WINE_HOLD="1")
-        self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), process)
-        status = self.run_command("status").stdout
-        self.assertIn("session=running", status)
-        self.assertNotIn("bome=failed", status)
-        self.assertNotIn("notification:", self.event_text())
-        self.stop.touch()
-        process.communicate(timeout=8)
-        self.assertEqual(process.returncode, 0)
-
-    def test_bome_stalled_notification_does_not_hold_stop_lock(self):
-        self.script(self.fake / "notify-send", 'printf "notification-started\\n" >> "$TEST_EVENTS"\nsleep 30')
-        process = self.launch("--with-bome", TEST_WINE_HOLD="1", TEST_BOME_RUNTIME_EXIT="23")
-        self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), process)
-        self.bome_stop.touch()
-        self.wait_for(lambda: "notification-started" in self.event_text(), process)
-        result = self.run_command("stop")
-        self.assertEqual(result.returncode, 0, result.stdout)
-        process.communicate(timeout=8)
-        self.assertEqual(process.returncode, 143)
-        self.assertIn("session=stopped", self.run_command("status").stdout)
-
     def test_bome_default_system_mode_keeps_its_prefix_and_display(self):
         executable = self.working / "drive_c/Program Files/Bome MIDI Translator Pro/MIDITranslator.exe"
         executable.parent.mkdir(parents=True)
@@ -1637,6 +1136,95 @@ raise SystemExit(0 if Path(os.environ["TEST_MIDI_READY"]).exists() else 1)
         self.stop.touch()
         self.assertEqual(process.wait(timeout=4), 0)
         self.assertNotIn("midi-route:", self.event_text())
+
+    def test_combined_launch_preserves_all_three_app_owners_through_independent_recovery(self):
+        self.make_fl_studio_fixture()
+        fl = self.start_command("fl-studio", "start", env={"TEST_WINE_HOLD": "1"})
+        live = self.launch("--with-bome", TEST_WINE_HOLD="1")
+        runtime = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw"
+        self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), live)
+        self.wait_for(lambda: "session=running" in self.run_command("fl-studio", "status").stdout, fl)
+        self.wait_for(lambda: "session=running" in self.run_command("bome", "status").stdout)
+        files = {"ableton": runtime / "session.state", "fl-studio": runtime / "fl-studio.state",
+                 "bome": runtime / "bome-session.state"}
+        records = {app: path.read_text() for app, path in files.items()}
+        for app in files:
+            self.assertIn("session=running", self.run_command(app, "status").stdout)
+
+        bome_pid, bome_birth, prefix, *_ = records["bome"].splitlines()
+        self.assertEqual(prefix, str(self.bome_prefix))
+        self.assertEqual(self.process_birth(bome_pid), bome_birth)
+        os.kill(int(bome_pid), signal.SIGKILL)
+        self.wait_for(lambda: "session=recovery-required" in self.run_command("bome", "status").stdout)
+        recovered = self.run_command("bome", "stop")
+        self.assertEqual(recovered.returncode, 0, recovered.stdout)
+        self.assertEqual(files["ableton"].read_text(), records["ableton"])
+        self.assertEqual(files["fl-studio"].read_text(), records["fl-studio"])
+        self.assertIsNone(live.poll())
+        self.assertIsNone(fl.poll())
+
+        bome = self.start_command("bome", "start")
+        self.wait_for(lambda: "session=running" in self.run_command("bome", "status").stdout, bome)
+        for app, launch in (("ableton", live), ("fl-studio", fl)):
+            bome_owner = files["bome"].read_bytes()
+            stopped = self.run_command(app, "stop")
+            self.assertEqual(stopped.returncode, 0, stopped.stdout)
+            launch.communicate(timeout=5)
+            self.assertEqual(files["bome"].read_bytes(), bome_owner)
+            self.assertIsNone(bome.poll())
+        self.assertEqual(self.run_command("bome", "stop").returncode, 0)
+        bome.communicate(timeout=5)
+
+    def test_pair_reuses_bome_and_keeps_shared_controller_ports_until_final_close(self):
+        relay = self.root / ".local-tools/waydaw-midi/relay"
+        relay.parent.mkdir(parents=True)
+        self.script(relay, '''
+echo relay-started >> "$TEST_EVENTS"
+echo controller_relay=ready
+trap 'echo relay-stopped >> "$TEST_EVENTS"; exit 0' TERM
+while :; do sleep .04; done
+''')
+        config = Path(self.env["XDG_CONFIG_HOME"]) / "waydaw/controller-relay"
+        config.parent.mkdir(parents=True)
+        config.touch()
+        runtime = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw"
+        bome = self.start_command("bome", "start")
+        self.wait_for(lambda: "session=running" in self.run_command("bome", "status").stdout, bome)
+        owners = {name: (runtime / name).read_bytes() for name in ("bome-session.state", "controllers.state")}
+        live = self.launch("--with-bome", TEST_WINE_HOLD="1")
+        self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), live)
+        self.assertEqual(self.event_text().count("relay-started"), 1)
+        self.assertEqual(self.run_command("ableton", "stop").returncode, 0)
+        live.communicate(timeout=5)
+        for name, content in owners.items():
+            self.assertEqual((runtime / name).read_bytes(), content)
+        self.assertNotIn("relay-stopped", self.event_text())
+        self.assertEqual(self.run_command("bome", "stop").returncode, 0)
+        bome.communicate(timeout=5)
+        self.wait_for(lambda: not (runtime / "controllers.state").exists())
+        self.assertIn("relay-stopped", self.event_text())
+
+    def test_bome_native_exit_status_is_independent_of_ableton(self):
+        live = self.launch(TEST_WINE_HOLD="1")
+        bome = self.start_command("bome", env={"TEST_BOME_RUNTIME_EXIT": "23"})
+        self.wait_for(lambda: "session=running" in self.run_command("bome", "status").stdout, bome)
+        self.bome_stop.touch()
+        output, _ = bome.communicate(timeout=5)
+        self.assertEqual(bome.returncode, 23, output)
+        self.assertIsNone(live.poll())
+        self.assertIn("session=running", self.run_command("ableton", "status").stdout)
+        self.assertEqual(self.run_command("ableton", "stop").returncode, 0)
+
+    def test_stale_fl_studio_record_does_not_block_ableton(self):
+        self.make_fl_studio_fixture()
+        runtime = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw"
+        runtime.mkdir(parents=True)
+        stale = runtime / "fl-studio.state"
+        stale.touch()
+        result = self.run_command("ableton", "start")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertTrue(stale.exists())
+        self.assertIn("session=recovery-required", self.run_command("fl-studio", "status").stdout)
 
     def test_empty_midi_route_override_disables_configuration(self):
         env = self.midi_route_stub()
@@ -1710,14 +1298,13 @@ exec /usr/bin/mv "$@"
                 try:
                     self.wait_for(ready.exists, process)
                     self.assertFalse((runtime / receipt).exists())
-                    self.assertEqual(self.run_command("status").stdout, "session=busy\n")
-                    if command == "fl-studio":
-                        self.assertEqual(self.run_command("fl-studio", "status").stdout, "session=busy\n")
+                    target = "ableton" if command == "start" else command
+                    self.assertEqual(self.run_command(target, "status").stdout, "session=busy\n")
                 finally:
                     release.touch()
                     output, _ = process.communicate(timeout=8)
                 self.assertEqual(process.returncode, 0, output)
-                self.assertIn("session=stopped", self.run_command("status").stdout)
+                self.assertIn("session=stopped", self.run_command(target, "status").stdout)
 
     def test_stop_cancels_during_read_only_preflight(self):
         self.make_fl_studio_fixture()
@@ -1737,6 +1324,7 @@ exec /usr/bin/python3 "$@"
 ''')
         for command in ("start", "fl-studio"):
             with self.subTest(command=command):
+                target = "ableton" if command == "start" else command
                 ready, release = self.home / f"{command}-ready", self.home / f"{command}-release"
                 signalled = self.home / f"{command}-signalled"
                 launch = self.start_command(command, env={
@@ -1744,8 +1332,8 @@ exec /usr/bin/python3 "$@"
                 })
                 try:
                     self.wait_for(ready.exists, launch)
-                    self.assertIn("session=busy", self.run_command("status").stdout)
-                    stop = self.start_command("stop", env={"TEST_STOP_SIGNALLED": str(signalled)})
+                    self.assertIn("session=busy", self.run_command(target, "status").stdout)
+                    stop = self.start_command(target, "stop", env={"TEST_STOP_SIGNALLED": str(signalled)})
                     self.wait_for(signalled.exists, stop)
                 finally:
                     release.touch()
@@ -1755,7 +1343,7 @@ exec /usr/bin/python3 "$@"
                 self.assertEqual(launch.returncode, 143, output)
                 self.assertNotIn("wine:", self.event_text())
                 self.assertNotIn(":-k", self.event_text())
-                self.assertIn("session=stopped", self.run_command("status").stdout)
+                self.assertIn("session=stopped", self.run_command(target, "status").stdout)
 
     def test_idle_stop_leaves_independent_wine_in_the_copied_prefix(self):
         application = subprocess.Popen([self.runner / "wine", "independent-session.exe"],
@@ -1841,8 +1429,8 @@ exec /usr/bin/python3 "$@"
         })
         try:
             self.wait_for(ready.exists, launch)
-            self.assertIn("session=busy", self.run_command("status").stdout)
-            stop = self.start_command("stop", env={"TEST_STOP_SIGNALLED": str(signalled)})
+            self.assertIn("session=busy", self.run_command("fl-studio", "status").stdout)
+            stop = self.start_command("fl-studio", "stop", env={"TEST_STOP_SIGNALLED": str(signalled)})
             self.wait_for(signalled.exists, stop)
         finally:
             release.touch()
@@ -1851,7 +1439,7 @@ exec /usr/bin/python3 "$@"
         output, _ = launch.communicate(timeout=8)
         self.assertEqual(launch.returncode, 143, output)
         self.assertEqual(self.event_text(), "")
-        self.assertIn("session=stopped", self.run_command("status").stdout)
+        self.assertIn("session=stopped", self.run_command("fl-studio", "status").stdout)
 
     def test_stop_waits_for_fl_studio_ownership_before_dispatch(self):
         self.make_fl_studio_fixture()
@@ -1888,7 +1476,7 @@ exec /usr/bin/python3 "$@"
         release_check = start_check.with_suffix(".release")
         try:
             self.wait_for(publication.exists, launch)
-            stop = self.start_command("stop")
+            stop = self.start_command("fl-studio", "stop")
             self.wait_for(stop_waiting.exists, stop)
             publish.touch()
             self.wait_for(signalled.exists, stop)
@@ -1902,7 +1490,7 @@ exec /usr/bin/python3 "$@"
         self.assertEqual(launch.returncode, 143, output)
         self.assertNotIn("wine:", self.event_text())
         self.assertNotIn(":-k", self.event_text())
-        self.assertIn("session=stopped", self.run_command("status").stdout)
+        self.assertIn("session=stopped", self.run_command("fl-studio", "status").stdout)
 
     def test_crashed_supervisor_blocks_start_until_explicit_recovery(self):
         process = self.launch(TEST_WINE_HOLD="1")
@@ -1968,16 +1556,6 @@ exec /usr/bin/python3 "$@"
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("session=stopped", self.run_command("status").stdout)
 
-    def test_bome_dll_update_blocks_ableton_launch(self):
-        source = self.working / "drive_c/windows/system32/d3d11.dll"
-        before = source.read_bytes()
-        result = self.run_command("start", "--with-bome", env={"TEST_BOME_DRIFT": "1"})
-        self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn("DXVK verification failed", result.stdout)
-        self.assertNotIn("Ableton Live 12 Suite.exe:", self.event_text())
-        self.assertEqual(source.read_bytes(), before)
-        self.assertIn("wineserver:" + str(self.prefix) + ":-k", self.event_text())
-
     def gate_launcher(self, name):
         gate = self.home / "launcher-waiting"
         release = self.home / "launcher-release"
@@ -2010,9 +1588,16 @@ exec "$@"
 
     def test_stop_cancels_delayed_bome_wrapper_before_wine_cleanup(self):
         gate, release = self.gate_launcher("bome")
-        process = self.launch("--with-bome", TEST_GATE=str(gate), TEST_RELEASE=str(release))
+        process = self.start_command("bome", env={"TEST_GATE": str(gate), "TEST_RELEASE": str(release)})
         self.wait_for(gate.exists, process)
-        self.assert_no_launch_after_stop(process, release)
+        try:
+            result = self.run_command("bome", "stop")
+            self.assertEqual(result.returncode, 0, result.stdout)
+        finally:
+            release.touch()
+        process.communicate(timeout=5)
+        self.assertNotIn("wine:", self.event_text())
+        self.assertIn("session=stopped", self.run_command("bome", "status").stdout)
 
     def test_exited_launcher_descendants_are_cancelled(self):
         release = self.home / "descendant-release"
@@ -2184,48 +1769,19 @@ exec /usr/bin/flock "$@"
         self.assertIn("session=stopped", self.run_command("status").stdout)
 
     def test_bome_readiness_deadline_cleans_up_without_starting_ableton(self):
-        launcher = self.root / "bin/waydaw"
+        launcher = self.root / "bin/bome-session"
         launcher.write_text(launcher.read_text().replace(
-            "bome_deadline=$((SECONDS + 45))", "bome_deadline=$((SECONDS + 1))"))
+            "local deadline=$((SECONDS + 45))", "local deadline=$((SECONDS + 1))"))
         gate, release = self.home / "bome-initializing", self.home / "bome-release"
         try:
-            result = self.run_command("start", "--with-bome", env={
+            result = self.run_command("bome", "start", env={
                 "TEST_BOME_INITIALIZING": str(gate), "TEST_BOME_RELEASE": str(release)})
         finally:
             release.touch()
         self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn("Bome readiness timed out", result.stdout)
+        self.assertIn("Bome GUI readiness timed out", result.stdout)
         self.assertNotIn("Ableton Live 12 Suite.exe:", self.event_text())
-        self.assertIn("session=stopped", self.run_command("status").stdout)
-
-    def test_delayed_bome_initialization_precedes_dxvk_verification(self):
-        gate = self.home / "bome-initializing"
-        release = self.home / "bome-release"
-        process = self.launch("--with-bome", TEST_BOME_INITIALIZING=str(gate),
-                              TEST_BOME_RELEASE=str(release), TEST_BOME_DRIFT="1")
-        self.wait_for(gate.exists, process)
-        try:
-            time.sleep(2.2)  # Longer than the old fixed startup delay.
-            self.assertNotIn("Ableton Live 12 Suite.exe:", self.event_text())
-        finally:
-            release.touch()
-        output = process.communicate(timeout=6)[0]
-        self.assertNotEqual(process.returncode, 0, output)
-        self.assertIn("DXVK verification failed", output)
-        self.assertNotIn("Ableton Live 12 Suite.exe:", self.event_text())
-
-    def test_stop_during_bome_initialization_blocks_ableton(self):
-        gate = self.home / "bome-initializing"
-        release = self.home / "bome-release"
-        process = self.launch("--with-bome", TEST_BOME_INITIALIZING=str(gate),
-                              TEST_BOME_RELEASE=str(release))
-        self.wait_for(gate.exists, process)
-        result = self.run_command("stop")
-        self.assertEqual(result.returncode, 0, result.stdout)
-        process.communicate(timeout=4)
-        release.touch()
-        time.sleep(0.2)
-        self.assertNotIn("Ableton Live 12 Suite.exe:", self.event_text())
+        self.assertIn("session=stopped", self.run_command("bome", "status").stdout)
 
     def test_bridge_ignoring_sigterm_is_killed_within_cleanup_deadline(self):
         self.script(self.fake / "a2jmidid", '''
@@ -2297,9 +1853,10 @@ exec /usr/bin/flock "$@"
                     marker.unlink(missing_ok=True)
                 launch = self.start_command(app, env={"TEST_WINE_HOLD": "1"})
                 self.wait_for(lambda: "wine:" in self.event_text(), launch)
-                first = self.start_command("stop")
+                target = "ableton" if app == "start" else app
+                first = self.start_command(target, "stop")
                 self.wait_for(entered.exists, launch)
-                second = self.start_command("stop")
+                second = self.start_command(target, "stop")
                 self.wait_for(lambda: self.event_text().count("stop-wait\n") == 2, launch)
                 # Also exercise a repeated signal directly, regardless of
                 # whether Stop can see that cleanup is already underway.
@@ -2310,7 +1867,7 @@ exec /usr/bin/flock "$@"
                     self.assertEqual(request.returncode, 0, output)
                 launch.communicate(timeout=5)
                 self.assertEqual(launch.returncode, 143)
-                self.assertIn("session=stopped", self.run_command("status").stdout)
+                self.assertIn("session=stopped", self.run_command(target, "status").stdout)
 
     def test_stop_reads_original_cleanup_with_a_replacement_running(self):
         _, fl_executable = self.make_fl_studio_fixture()
@@ -2335,7 +1892,8 @@ exec /usr/bin/flock "$@"
                     marker.unlink(missing_ok=True)
                 launch = self.start_command(original, env={"TEST_WINE_HOLD": "1"})
                 self.wait_for(lambda: "wine:" in self.event_text(), launch)
-                stop = self.start_command("stop", env={"TEST_DELAY_STOP_WAIT": "1"})
+                target = "ableton" if original == "start" else original
+                stop = self.start_command(target, "stop", env={"TEST_DELAY_STOP_WAIT": "1"})
                 self.wait_for(lambda: "stop-waiting" in self.event_text())
                 launch.communicate(timeout=5)
                 self.assertEqual(launch.returncode, 143)
@@ -2346,7 +1904,8 @@ exec /usr/bin/flock "$@"
                 message, _ = stop.communicate(timeout=5)
                 self.assertEqual(stop.returncode, 0, message)
                 self.assertIsNone(next_launch.poll())
-                stopped = self.run_command("stop")
+                target = "ableton" if replacement == "start" else replacement
+                stopped = self.run_command(target, "stop")
                 self.assertEqual(stopped.returncode, 0, stopped.stdout)
                 next_launch.communicate(timeout=5)
 
@@ -2548,11 +2107,11 @@ exec "{self.runner}/wine" "$@"
         self.assertIn("requires Wine 11.21 or newer", rejected.stdout)
         directory = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw"
         self.assertFalse((directory / "fl-studio.state").exists())
-        with (directory / "session.lock").open("r") as lock:
+        with (directory / "fl-studio.lock").open("r") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             blocked = self.run_command("fl-studio")
             self.assertNotEqual(blocked.returncode, 0, blocked.stdout)
-            self.assertIn("Close the running WayDAW session", blocked.stdout)
+            self.assertIn("FL Studio is already starting, running, or stopping", blocked.stdout)
             self.assertEqual(self.event_text(), "")
         result = self.run_command("fl-studio", env={"WINEPREFIX": str(self.prefix)})
         self.assertEqual(result.returncode, 0, result.stdout)
@@ -2601,45 +2160,24 @@ fi
                 self.events.unlink(missing_ok=True)
                 launch = self.start_command("fl-studio", env={"TEST_WINE_HOLD": "1"})
                 self.wait_for(lambda: f"wine:{prefix}:{executable}:" in self.event_text(), launch)
-                status = self.run_command("status")
+                status = self.run_command("fl-studio", "status")
                 self.assertIn("session=running\napp=fl-studio\n", status.stdout)
                 self.assertIn(f"pid={launch.pid}\n", status.stdout)
-                self.assertIn("Close FL Studio before opening Ableton Live", self.run_command("start").stdout)
                 if signal_to_send is not None:
                     launch.send_signal(signal_to_send)
                     self.assertEqual(launch.wait(timeout=6),
                                      143 if signal_to_send == signal.SIGTERM else -signal.SIGKILL)
                 if signal_to_send == signal.SIGKILL:
-                    self.assertIn("session=recovery-required\napp=fl-studio", self.run_command("status").stdout)
-                    self.assertIn("Session recovery required", self.run_command("start").stdout)
+                    self.assertIn("session=recovery-required\napp=fl-studio", self.run_command("fl-studio", "status").stdout)
                     self.assertIn("Session recovery required", self.run_command("fl-studio").stdout)
                 if signal_to_send != signal.SIGTERM:
-                    stopped = self.run_command("stop")
+                    stopped = self.run_command("fl-studio", "stop")
                     self.assertEqual(stopped.returncode, 0, stopped.stdout)
                 launch.communicate(timeout=4)
                 self.assertFalse(receipt.exists())
                 self.assertFalse(self.fixture_processes())
-                self.assertIn("session=stopped", self.run_command("status").stdout)
+                self.assertIn("session=stopped", self.run_command("fl-studio", "status").stdout)
                 self.assertNotIn(f"wineserver:{self.prefix}:", self.event_text())
-
-    def test_desktop_start_explains_why_fl_studio_blocks_ableton(self):
-        prefix, executable = self.make_fl_studio_fixture()
-        self.script(self.fake / "kdialog", 'printf "dialog:%s\\n" "$*" >> "$TEST_EVENTS"')
-        launch = self.start_command("fl-studio", env={"TEST_WINE_HOLD": "1"})
-        self.wait_for(lambda: f"wine:{prefix}:{executable}:" in self.event_text(), launch)
-
-        blocked = self.run_command("start", executable="waydaw-desktop")
-        self.assertEqual(blocked.returncode, 1, blocked.stdout)
-        self.assertIn("--detailederror Close FL Studio before opening Ableton Live", self.event_text())
-        self.assertIsNone(launch.poll())
-        self.assertNotIn(f"wine:{self.prefix}:", self.event_text())
-
-        self.stop.touch()
-        launch.communicate(timeout=6)
-        self.assertEqual(launch.returncode, 0)
-        self.stop.unlink()
-        started = self.run_command("start")
-        self.assertEqual(started.returncode, 0, started.stdout)
 
     def shorten_timeouts(self):
         # Exercise GNU timeout and signal escalation with short deadlines.
@@ -2668,7 +2206,7 @@ while :; do sleep .05; done
         self.assertIn("version-checked", self.event_text())
         self.assertIn("Wine version check timed out", self.event_text())
         self.assertNotIn("wineserver:", self.event_text())
-        self.assertIn("session=stopped", self.run_command("status").stdout)
+        self.assertIn("session=stopped", self.run_command("fl-studio", "status").stdout)
         self.wait_for(lambda: not self.fixture_processes())
 
     def test_fl_studio_bounds_wine_helpers_that_ignore_term(self):
@@ -2697,17 +2235,17 @@ fi
         self.assertIn("FL Studio cleanup failed", self.session_log_text())
         self.assertEqual([line for line in self.event_text().splitlines() if line.startswith("stuck:")],
                          ["stuck:-w", "stuck:-k", "stuck:-w"])
-        self.assertIn("session=recovery-required", self.run_command("status").stdout)
-        with (runtime / "session.lock").open("r") as lock:
+        self.assertIn("session=recovery-required", self.run_command("fl-studio", "status").stdout)
+        with (runtime / "fl-studio.lock").open("r") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         # timeout can return before every signalled helper has finished exiting.
         self.wait_for(lambda: not self.fixture_processes())
 
         self.stop.touch()
-        stopped = self.run_command("stop")
+        stopped = self.run_command("fl-studio", "stop")
         self.assertEqual(stopped.returncode, 0, stopped.stdout)
         self.assertFalse(receipt.exists())
-        self.assertIn("session=stopped", self.run_command("status").stdout)
+        self.assertIn("session=stopped", self.run_command("fl-studio", "status").stdout)
 
     def test_fl_studio_menu_can_be_removed_separately(self):
         result = self.run_command(executable="install-waydaw-desktop")
@@ -3022,67 +2560,6 @@ os.replace = interrupted_replace
                 self.assertEqual(result.returncode, 143, result.stdout)
                 self.assertIn("--detailederror", self.event_text())
                 self.assertIn("session=stopped", self.run_command("status").stdout)
-
-    def test_desktop_frontend_avoids_repeating_delivered_midi_notifications(self):
-        self.enable_controller_relay("")
-        relay_config = Path(self.env["XDG_CONFIG_HOME"]) / "waydaw/controller-relay"
-        gate = self.home / "relay-exit"
-        self.env["TEST_RELAY_EXIT"] = str(gate)
-        relay = self.root / ".local-tools/waydaw-midi/relay"
-        self.script(relay, '''
-echo controller_relay=ready
-while [[ ! -e "$TEST_RELAY_EXIT" ]]; do sleep .03; done
-exit 23
-''')
-        self.script(self.fake / "notify-send", '''
-printf 'notification:%s\\n' "$*" >> "$TEST_EVENTS"
-case "$*" in
-    *'WayDAW: Bome stopped'*) exit "$TEST_BOME_NOTIFY_RESULT" ;;
-    *) exit "$TEST_RELAY_NOTIFY_RESULT" ;;
-esac
-''')
-        self.script(self.fake / "kdialog", 'printf "dialog:%s %s\\n" "$3" "$4" >> "$TEST_EVENTS"')
-        for bome_notify, relay_notify, live_exit, cleanup_exit in (
-            (None, 0, 0, 0), (None, 1, 0, 0), (None, 0, 17, 0), (None, 0, 0, 1),
-            (0, None, 0, 0), (1, None, 0, 0), (0, None, 17, 0), (0, None, 0, 1),
-            (0, None, 17, 1),
-            (0, 0, 0, 0), (0, 1, 0, 0), (1, 0, 0, 0),
-        ):
-            with self.subTest(bome=bome_notify, relay=relay_notify, live=live_exit, cleanup=cleanup_exit):
-                for marker in (self.events, self.stop, self.bome_stop, gate, relay_config):
-                    marker.unlink(missing_ok=True)
-                args = ["start"]
-                if bome_notify is not None:
-                    args.append("--with-bome")
-                if relay_notify is not None:
-                    relay_config.touch()
-                launch = self.start_command(*args, executable="waydaw-desktop", env={
-                    "TEST_WINE_HOLD": "1", "TEST_WINE_FINAL_EXIT": str(live_exit),
-                    "TEST_BOME_RUNTIME_EXIT": "23", "TEST_BOME_NOTIFY_RESULT": str(bome_notify),
-                    "TEST_RELAY_NOTIFY_RESULT": str(relay_notify), "TEST_CLEANUP_FAIL": str(cleanup_exit),
-                })
-                self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), launch)
-                if bome_notify is not None:
-                    self.bome_stop.touch()
-                if relay_notify is not None:
-                    gate.touch()
-                notifications = [value for value in (bome_notify, relay_notify) if value is not None]
-                self.wait_for(lambda: self.event_text().count("notification:") == len(notifications), launch)
-                self.assertIsNone(launch.poll())
-                self.stop.touch()
-                launch.communicate(timeout=6)
-                self.assertEqual(launch.returncode, live_exit or (23 if bome_notify is not None else 1))
-                self.assertEqual(self.event_text().count("notification:"), len(notifications))
-                self.assertEqual("--detailederror" in self.event_text(), any((*notifications, live_exit, cleanup_exit)))
-                if live_exit:
-                    self.assertIn(f"dialog:--detailederror Ableton Live exited with code {live_exit}.", self.event_text())
-                if notifications and any(notifications):
-                    headline = next(line for line in self.event_text().splitlines() if line.startswith("dialog:"))
-                    self.assertNotIn("remains open", headline)
-                if cleanup_exit:
-                    self.assertIn("Session cleanup failed. Run waydaw stop to retry.", self.event_text())
-                    recovered = self.run_command("stop")
-                    self.assertEqual(recovered.returncode, 0, recovered.stdout)
 
     def test_compatibility_entry_points_use_the_supervisor(self):
         for executable, marker in (("session", "with_bome=1"), ("ableton-wayland", "with_bome=0")):

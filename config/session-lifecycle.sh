@@ -29,12 +29,27 @@ waydaw_idle_session_status() {
 }
 
 waydaw_hold_publication_lock() {
-  local lock="$1/session-publication.lock"
-  # A Stop dispatched from waydaw to fl-studio inherits the same descriptor.
-  if [[ ! /proc/$$/fd/7 -ef "$lock" ]]; then
-    exec 7>"$lock" || return 1
-  fi
+  local lock="$1/${3:-session}-publication.lock"
+  exec 7>"$lock" || return 1
   if [[ "$2" == 0 ]]; then flock -n 7; else flock -w "$2" 7; fi
+}
+
+waydaw_app_service_name() {
+  local identifier
+  identifier="$(printf '%s' "$1" | sha256sum)" || return 1
+  printf 'waydaw-%s-%s.service\n' "$2" "${identifier:0:12}"
+}
+
+waydaw_start_app_service() {
+  local service key
+  service="$(waydaw_app_service_name "$1" "$2")" || return 1
+  shift 2
+  local -a environment=()
+  for key in DISPLAY WAYLAND_DISPLAY XAUTHORITY XDG_RUNTIME_DIR XDG_STATE_HOME XDG_CONFIG_HOME WAYDAW_BOME_PROJECT; do
+    if [[ -v "$key" ]]; then environment+=("--setenv=$key=${!key}"); fi
+  done
+  timeout --kill-after=1 5 systemd-run --user --collect --quiet --expand-environment=no --property=Type=exec \
+    --unit="$service" "${environment[@]}" "$@" 6>&- 7>&- 8>&- 9>&-
 }
 
 waydaw_session_in_preflight() {
@@ -79,14 +94,14 @@ waydaw_request_session_stop() {
 }
 
 waydaw_hold_cleanup_lock() {
-  # FD 8 follows the shared session lock (FD 9) through worker handoff.
+  # FD 8 follows the application lock (FD 9) through worker handoff.
   exec 8>"$1/cleanup.lock"
   flock -n 8
 }
 
 waydaw_wait_session_cleanup() {
   local directory="$1" lock="$2"
-  # An older supervisor may only have the shared lock.
+  # An older supervisor may only have its application lock.
   if [[ -n "$directory" && -f "$directory/cleanup.lock" ]]; then
     lock="$directory/cleanup.lock"
   fi

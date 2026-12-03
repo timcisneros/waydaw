@@ -30,30 +30,22 @@ The launcher applies `pw-jack` itself. For a full session with Bome:
 ./bin/waydaw start --with-bome
 ```
 
-Bome and Ableton use the same copied prefix and Proton runner. Start checks
-that the prefix is idle before preparing it and leaves existing Wine
-applications running if the prefix is occupied. The supervisor starts an
-optional ALSA-to-JACK bridge if none exists. Each launcher has a
-recorded process-group owner. Cleanup cancels and terminates these groups
-before shutting down the copied-prefix wineserver and unloading the runtime
-KWin controller. It checks owner identity before signalling a group, allows
-two seconds for SIGTERM, then uses SIGKILL with a two-second exit deadline.
-An existing bridge is preserved. Close Ableton normally after saving both
-applications.
+Ableton Live, FL Studio, and Bome each own a Wine prefix, lock, supervisor,
+and cleanup record. **Start with Bome** starts Bome in a separate user service
+or reuses the existing Bome session, then opens Live. Close each app normally
+to save its work. A scoped Stop cancels only the selected app. If one
+supervisor has crashed, its Stop also recovers its recorded worker and prefix.
 
-After startup, a Bome failure marks `status` as `session=degraded`, with
-`bome=failed` and its exit code. The supervisor logs the failure and sends one
-critical desktop notification when `notify-send` is available. Ableton stays
-open so you can save before closing and restarting the full session. If Ableton
-later exits successfully, the session returns Bome's failure code; an Ableton
-error keeps its own exit code. KDE shows an error at close if the runtime
-notification failed or if Ableton or session cleanup failed. A normal Bome quit
-reports `bome=stopped` without an error alert and lets Ableton continue.
-Status is read-only. If the supervisor cannot publish its Bome health record,
-status falls back to this session's worker result and verifies the worker's
-PID, birth time, and process group. Missing or invalid ownership for a
-participating Bome worker reports degraded health instead of assuming success,
-including when the session log directory is unreadable.
+| App | Launch | Status | Stop or recover |
+| --- | --- | --- | --- |
+| Ableton Live | `./bin/waydaw ableton start` | `./bin/waydaw ableton status` | `./bin/waydaw ableton stop` |
+| FL Studio | `./bin/waydaw fl-studio start` | `./bin/waydaw fl-studio status` | `./bin/waydaw fl-studio stop` |
+| Bome | `./bin/waydaw bome start` | `./bin/waydaw bome status` | `./bin/waydaw bome stop` |
+
+The top-level `start`, `status`, and `stop` commands are Ableton aliases.
+Use `start -- /path/to/project` to open a specific Set or project with its app.
+See [independent sessions](docs/independent-apps.md) for installation,
+shared-output behavior, and rollback.
 
 Inspect the command without launching or changing files:
 
@@ -73,10 +65,14 @@ host preflight. `--print-launch-config` is also read-only.
 ```sh
 ./bin/install-waydaw-desktop --print
 ./bin/install-waydaw-desktop
+./bin/install-waydaw-desktop --install-fl-studio
+./bin/install-waydaw-desktop --install-bome
 ```
 
-Select **WayDAW** in KDE's application menu. Its default action starts Ableton;
-additional actions start with Bome, check the environment, or stop the session.
+Select **WayDAW**, **FL Studio (WayDAW)**, or **Bome MIDI Translator Pro
+(WayDAW)** in KDE's application menu. Right-click an entry for its app's
+status and Stop. **WayDAW** also offers **Start with Bome** and an environment
+check.
 Menu launches open Ableton without a terminal window. The `bin/waydaw-desktop`
 frontend calls the same `bin/waydaw` supervisor as the terminal workflow,
 records startup output under `~/.local/state/waydaw/desktop/`, and shows a
@@ -256,22 +252,13 @@ session lock. It seeds missing copied `steamuser` preferences from the current
 Linux user's copied profile and normalizes saved placement with a backup.
 Normalization replaces the preferences atomically, preserves the first backup,
 and rejects backup symlinks before changing the preferences.
-Bome startup uses the built `wait-bome.exe` helper to acknowledge Windows GUI
-initialization with `WaitForInputIdle`; an elapsed delay alone is insufficient.
-Preflight and launch share executable discovery and reject Bome executables
-outside the copied prefix. In guarded Proton sessions Bome uses the same
-XWayland display path as Ableton.
-Discovery accepts `MIDITranslator.exe` and `Bome MIDI Translator Pro.exe`;
-setup programs and executable backups do not qualify. Standard installation
-locations take priority; multiple fallback application matches are rejected.
-The host allows 45 seconds for the complete startup, including Wine bootstrap;
-the helper allows 30 seconds for GUI initialization. This acknowledgement does
-not validate a loaded Bome project or MIDI routing. Ableton verifies the pinned
-DXVK DLL hashes after this acknowledgement, immediately before launch.
-If Bome's Wine startup changes the DLLs, the
-session aborts and cleans up; it does not repair DLLs while Bome is running.
-The harness does not install or authorize Ableton, Bome, plugins, WineASIO,
-or system packages. See the readiness plan for reproducible host setup.
+Bome uses the pinned Proton runner on XWayland in
+`~/WinePrefixes/bome-waydaw`. The `wait-bome.exe` helper uses
+`WaitForInputIdle` to verify GUI initialization. The host allows 45 seconds
+for Wine and the Bome GUI. Check the Bome project and MIDI subscriptions
+separately. FL Studio uses its configured Wine installation and its own
+`~/WinePrefixes/fl-studio-waydaw` prefix.
+See [the readiness plan](docs/production-readiness.md) for host setup.
 
 For settings specific to this machine, the guarded launcher reads optional
 PipeWire property data from `~/.config/waydaw/pipewire.properties`. It also uses
@@ -365,7 +352,7 @@ Launchpad/Bome inputs to avoid duplicate notes. Inspect the running session:
 
 Configure a Bome project with one absolute `.bmtp` path in
 `~/.config/waydaw/bome-project`. Set `~/.config/waydaw/midi-route` to `bome`
-to maintain exclusive routing during `start --with-bome` sessions. This is
+to maintain exclusive routing while both Live and Bome are running. This is
 opt-in; unavailable hardware leaves Ableton open. The helper discovers current
 port numbers and verifies application ownership before changing connections.
 `./bin/apply-live-routes` instead selects direct Launchpad input;

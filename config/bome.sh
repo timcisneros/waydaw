@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Read-only Bome discovery, result parsing, and session health inspection.
+# Read-only Bome installation and project discovery.
 waydaw_bome_project() {
   local project="" config_file="${XDG_CONFIG_HOME:-$HOME/.config}/waydaw/bome-project"
   if [[ ${WAYDAW_BOME_PROJECT+x} ]]; then
@@ -42,7 +42,7 @@ waydaw_bome_executable() {
     printf 'ERROR: Bome MIDI Translator Pro is missing from %s; install it before starting a full session.\n' "$prefix" >&2
     return 1
   fi
-  if [[ "${WAYDAW_ABLETON_RUNNER:-}" == proton-exp ]]; then
+  if [[ "${WAYDAW_ABLETON_RUNNER:-}" == proton-exp || "${WAYDAW_BOME_DEDICATED:-0}" == 1 ]]; then
     candidate="$(realpath -e -- "$candidate")" || return 1
     [[ "$candidate/" == "$prefix/"* ]] || {
       printf 'ERROR: Bome executable escapes the copied prefix.\n' >&2
@@ -52,37 +52,9 @@ waydaw_bome_executable() {
   printf '%s\n' "$candidate"
 }
 
-waydaw_bome_status_code() {
-  local log_file="$1" receipt="$2" directory result_file path owner_running=0 ready
-  # Legacy session records have no log path. Never guess from another session.
-  [[ -n "$log_file" ]] || return 0
-  directory="${log_file%/*}"
-  result_file="$directory/bome.result"
-  for path in "$directory/bome.exit" "$result_file"; do
-    if [[ -e "$path" || -L "$path" ]]; then
-      waydaw_worker_exit_code "$path"
-      return 0
-    fi
-  done
-  # The session lock guards this receipt, which remains available when session
-  # log storage is unreadable. A visible GUI acknowledgement must also be valid.
-  if [[ -e "$directory/bome.ready" || -L "$directory/bome.ready" ]]; then
-    if [[ ! -f "$directory/bome.ready" || ! -r "$directory/bome.ready" ]]; then
-      printf '1\n'
-      return 0
-    fi
-    ready="$(cat -- "$directory/bome.ready" 2>/dev/null)" || ready=""
-    if [[ "$ready" != ready ]]; then printf '1\n'; return 0; fi
-  elif [[ ! -e "$receipt" && ! -L "$receipt" ]]; then
-    return 0
-  fi
-  if waydaw_worker_running "$receipt"; then owner_running=1; fi
-  # Completion publishes the result before the waiting receipt. Re-read after
-  # checking ownership to include a result published during this inspection.
-  if [[ -e "$result_file" || -L "$result_file" ]]; then
-    waydaw_worker_exit_code "$result_file"
-  elif [[ "$owner_running" == 0 ]]; then
-    printf '1\n'
-  fi
-  return 0
+waydaw_bome_prefix() {
+  local prefix
+  prefix="$(waydaw_fixed_prefix bome)" || return 1
+  [[ -d "$prefix/drive_c/windows/system32" ]] || return 1
+  printf '%s\n' "$prefix"
 }

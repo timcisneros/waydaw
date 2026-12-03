@@ -2,9 +2,18 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# shellcheck source=../config/env
-source "$ROOT_DIR/config/env"
 source "$ROOT_DIR/config/bome.sh"
+if [[ "${WAYDAW_BOME_DEDICATED:-0}" == 1 ]]; then
+  source "$ROOT_DIR/config/prefix-safety.sh"
+  WINEPREFIX="$(waydaw_bome_prefix)" || exit 1
+  export WINEPREFIX
+  export PATH="$ROOT_DIR/.local-runners/kron4ek-proton-exp-11.0/bin:$PATH"
+  export WINEDEBUG=-all WINEDLLOVERRIDES='winemenubuilder.exe=d'
+  unset WAYLAND_DISPLAY
+else
+  # shellcheck source=../config/env
+  source "$ROOT_DIR/config/env"
+fi
 
 if [[ "${WAYDAW_ABLETON_RUNNER:-}" == proton-exp ]]; then
   # Use the same XWayland display path as the guarded Ableton launch.
@@ -12,7 +21,7 @@ if [[ "${WAYDAW_ABLETON_RUNNER:-}" == proton-exp ]]; then
 fi
 
 LOG_DIR="$ROOT_DIR/logs"
-LOG_FILE="$LOG_DIR/bome.log"
+LOG_FILE="${WAYDAW_BOME_LOG_FILE:-$LOG_DIR/bome.log}"
 DEBUG_LOG_FILE="$LOG_DIR/bome-debug.log"
 mkdir -p "$LOG_DIR"
 

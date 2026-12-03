@@ -44,9 +44,9 @@ signal test to establish project processing.
 ## Keep the route exclusive during a full session
 
 Put `bome` in `${XDG_CONFIG_HOME:-~/.config}/waydaw/midi-route`, or set
-`WAYDAW_MIDI_ROUTE=bome`, and start with `./bin/waydaw start --with-bome` or
-the desktop entry's **Start with Bome** action. The supervisor checks the route
-every two seconds. It waits for the project to open its physical input and
+`WAYDAW_MIDI_ROUTE=bome`, and launch both Bome and Live. You can start
+them independently or use **Start with Bome**. Live checks the route every
+two seconds while both apps are open. It waits for the project to open its physical input and
 MIDI Through output, connects the bus to the guarded Ableton instance, and
 removes physical/direct Bome bypasses into that instance. Before each
 disconnection, it confirms the replacement link into Live and the Bome
@@ -65,29 +65,26 @@ tested reconnect case.
 
 Missing hardware, a stopped Bome, or an unavailable route leaves Ableton open
 for audio work and saving. State changes appear in the session log as
-`midi_routing=waiting` or `midi_routing=ready`. Maintenance is disabled by
-default, skipped for Ableton-only sessions, and can be disabled explicitly with
-`WAYDAW_MIDI_ROUTE=off` (or an empty value). It runs inside the existing
-supervisor; there is no additional background service or boot configuration.
-Allow startup to finish and check the route before playing or recording.
+`midi_routing=waiting` or `midi_routing=ready`. Set
+`WAYDAW_MIDI_ROUTE=off` (or an empty value) to disable maintenance. Allow
+startup to finish and check the route before playing or recording.
 
 ## Launch Control XL alongside the Launchpad
 
 ### Changing USB sockets during a session
 
 WayDAW can keep fixed ALSA sender ports for the supported Launchpad S
-(`1235:0020`) and Launch Control XL (`1235:0061`). The relay runs in the
-guarded session and follows each USB device as it receives a new ALSA address.
-It exposes both names before Wine starts and keeps them available while the
-physical devices are unplugged. The main XL MIDI port is the one relayed.
+(`1235:0020`) and Launch Control XL (`1235:0061`). One transient user service
+follows each USB device as it receives a new ALSA address. It exposes both
+names before Wine starts and keeps them available while either Live or Bome
+is open, including when the physical devices are unplugged. The main XL MIDI port is the one relayed.
 After an ALSA input overflow, the relay keeps those ports and resumes forwarding
 fresh input. It sends releases for notes it was tracking on either controller
 and retries any releases that ALSA rejects.
 If a Note On send returns an error, the relay still tracks the note for
 release because some subscribed receivers may already have received it.
-WayDAW stops the relay before it stops Live or Bome, so their open MIDI inputs
-can receive the final note releases. The relay retries rejected releases for up
-to half a second and logs any that remain pending at exit. If the relay fails
+The relay exits after its last app releases it. It retries rejected note
+releases for up to half a second and logs any that remain pending at exit. If the relay fails
 during a session, `waydaw status` reports `session=degraded` and
 `controller_relay=failed`. WayDAW logs the failure and sends one desktop
 notification while Live is open when `notify-send` is available. You can save

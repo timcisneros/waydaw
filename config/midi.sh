@@ -25,11 +25,39 @@ waydaw_controller_relay_failed() {
   local log_file="$1" receipt="$2" directory result
   [[ -n "$log_file" ]] || return 1
   directory="${log_file%/*}"
+  if [[ -s "$directory/controllers.owner" ]]; then
+    ! cmp -s -- "$directory/controllers.owner" "${receipt%/*}/controllers.state" ||
+      ! waydaw_worker_running "${receipt%/*}/controllers.state"
+    return
+  fi
   result="$directory/controller-relay.result"
   [[ ! -e "$result" && ! -L "$result" ]] || return 0
   # Readiness records participation even if the worker's receipt disappears.
   [[ -f "$directory/controller-relay.ready" || -e "$receipt" || -L "$receipt" ]] || return 1
   ! waydaw_worker_running "$receipt" || [[ -e "$result" || -L "$result" ]]
+}
+
+waydaw_join_controller_relay() {
+  local runtime_dir="$1" log_dir="$2"
+  local binary="$ROOT_DIR/.local-tools/waydaw-midi/relay"
+  local log="$runtime_dir/controllers.log"
+  [[ -x "$binary" ]] || return 1
+  exec 6>"$runtime_dir/controllers-users.lock"
+  flock -s -w 5 6 || return 1
+  (
+    flock -x -w 5 5 || exit 1
+    if ! waydaw_worker_running "$runtime_dir/controllers.state"; then
+      waydaw_start_app_service "$runtime_dir" controllers python3 "$ROOT_DIR/config/controller-relay.py" \
+        "$runtime_dir" "$log" "$binary" || exit 1
+      local deadline=$((SECONDS + 5))
+      until waydaw_worker_running "$runtime_dir/controllers.state"; do
+        (( SECONDS < deadline )) || exit 1
+        sleep .05
+      done
+    fi
+    touch "$log_dir/controller-relay.ready" &&
+      cp -- "$runtime_dir/controllers.state" "$log_dir/controllers.owner"
+  ) 5>"$runtime_dir/controllers-start.lock"
 }
 
 waydaw_maintain_launch_control_xl() {
@@ -49,12 +77,16 @@ waydaw_maintain_launch_control_xl() {
 }
 
 waydaw_maintain_midi_routes() {
-  local root="$1" mode="$2" with_bome="$3" report status
+  local root="$1" mode="$2" relay_enabled="$3" runtime_dir="$4" report status
   local -a reconnect=()
   (( SECONDS >= waydaw_midi_next_check )) || return 0
   waydaw_midi_next_check=$((SECONDS + 2))
-  [[ "${4:-0}" == 1 ]] || waydaw_maintain_launch_control_xl "$root"
-  [[ "$mode" == bome && "$with_bome" == 1 ]] || return 0
+  [[ "$relay_enabled" == 1 ]] || waydaw_maintain_launch_control_xl "$root"
+  if [[ "$mode" != bome || ! -f "$runtime_dir/bome-session.state" ]]; then
+    waydaw_midi_input_verified=0
+    waydaw_midi_status=""
+    return 0
+  fi
   # The Python helper checks session and application ownership before every
   # change. Unavailable ports must leave Ableton open for audio and saving.
   status=waiting

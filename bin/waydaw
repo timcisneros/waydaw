@@ -6,28 +6,30 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ "$0" != "$ROOT_DIR/bin/waydaw" ]]; then
   exec "$ROOT_DIR/bin/waydaw" "$@"
 fi
+if [[ "${1:-}" == ableton ]]; then
+  shift
+  exec "$ROOT_DIR/bin/waydaw" "$@"
+fi
+if [[ $# == 0 ]]; then exec "$ROOT_DIR/bin/waydaw" start; fi
 if [[ "${1:-}" == fl-studio ]]; then
   shift
   exec "$ROOT_DIR/bin/fl-studio" "$@"
 fi
+if [[ "${1:-}" == bome ]]; then
+  shift
+  exec "$ROOT_DIR/bin/bome-session" "$@"
+fi
 source "$ROOT_DIR/config/prefix-safety.sh"
 source "$ROOT_DIR/config/validated-runtime.sh"
 source "$ROOT_DIR/config/session-lifecycle.sh"
-source "$ROOT_DIR/config/bome.sh"
 source "$ROOT_DIR/config/midi.sh"
 source "$ROOT_DIR/config/authorization.sh"
 runtime_dir="${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}}/waydaw"
-if [[ -e "$runtime_dir/fl-studio.state" ]]; then
-  case "${1:-}" in
-    status|stop) exec "$ROOT_DIR/bin/fl-studio" "$@" ;;
-  esac
-fi
 prefix="$(waydaw_copied_prefix)" || exit 1
 runner="$ROOT_DIR/.local-runners/kron4ek-proton-exp-11.0/bin"
 lock_file="$runtime_dir/session.lock"
 state_file="$runtime_dir/session.state"
 ableton_file="$runtime_dir/ableton.state"
-bome_file="$runtime_dir/bome.state"
 controller_relay="$ROOT_DIR/.local-tools/waydaw-midi/relay"
 controller_relay_config="${XDG_CONFIG_HOME:-$HOME/.config}/waydaw/controller-relay"
 controller_relay_enabled=0
@@ -114,13 +116,13 @@ guarded_environment() {
   printf 'pipewire_config_dir=%s\n' "${PIPEWIRE_CONFIG_DIR:-default}"
 }
 preflight() {
-  local dependency pair file expected target source_hash bome_exe bome_project
+  local dependency pair file expected target source_hash
   midi_mode="$(waydaw_midi_mode)" || exit 1
   if [[ -f "$controller_relay_config" && ! -L "$controller_relay_config" ]]; then
     [[ -x "$controller_relay" ]] || fail 'Controller relay missing. Run compat/waydaw-midi/build.sh.'
     controller_relay_enabled=1
   fi
-  if [[ "$midi_mode" == bome && "$with_bome" == 1 ]]; then
+  if [[ "$midi_mode" == bome ]]; then
     command -v aconnect >/dev/null || fail 'MIDI route maintenance requires aconnect.'
     printf 'midi_routing_mode=bome\n'
   fi
@@ -148,16 +150,42 @@ preflight() {
   timeout 5 "$ROOT_DIR/bin/ableton-kwin-decoration-controller" --status || fail 'KWin scripting is unavailable.'
   timeout 5 systemctl --user is-active --quiet pipewire.service || fail 'PipeWire user service is not active.'
   if [[ "$with_bome" == 1 ]]; then
-    [[ -x "$runner/winepath" ]] || fail 'Runner winepath is missing.'
-    bome_helper="$ROOT_DIR/.local-tools/waydaw-launch/wait-bome.exe"
-    [[ -f "$bome_helper" && "$(head -c2 "$bome_helper")" == MZ ]] || fail 'Bome readiness helper missing; run compat/waydaw-launch/build.sh'
-    bome_exe="$(waydaw_bome_executable "$prefix")" || exit 1
-    printf 'bome_executable=%s\n' "$bome_exe"
-    bome_project="$(waydaw_bome_project)" || exit 1
-    [[ -z "$bome_project" ]] || printf 'bome_project=%s\n' "$bome_project"
+    "$ROOT_DIR/bin/bome-session" check || exit 1
+    command -v systemd-run >/dev/null || fail 'Start with Bome requires systemd-run.'
   fi
   WAYDAW_ABLETON_DRY_RUN=1 "$ROOT_DIR/bin/ableton" "$@"
   printf 'runtime=%s\nprefix=%s\npreflight=passed\n' "$WAYDAW_RUNTIME_ID" "$prefix"
+}
+
+start_bome() {
+  local state service deadline=$((SECONDS + 50)) new_service=0
+  state="$("$ROOT_DIR/bin/bome-session" status)"
+  case "$state" in
+    session=recovery-required*) fail 'Run waydaw bome stop to recover Bome before starting it.' ;;
+    session=stopped*)
+      service="$(waydaw_app_service_name "$runtime_dir" bome)"
+      if waydaw_start_app_service "$runtime_dir" bome "$ROOT_DIR/bin/bome-session" start; then
+        new_service=1
+      fi ;;
+  esac
+  while :; do
+    state="$("$ROOT_DIR/bin/bome-session" status)"
+    case "$state" in
+      session=running*)
+        if grep -Fxq "checkout=$ROOT_DIR" <<<"$state"; then
+          printf 'bome_readiness=gui-initialized\n'
+          return
+        fi
+        fail 'Bome belongs to a different WayDAW checkout.' ;;
+      session=recovery-required*) fail 'Bome startup failed. Run waydaw bome stop to recover its session.' ;;
+      session=stopped*)
+        if [[ "$new_service" != 1 ]] || ! systemctl --user is-active --quiet "$service" 6>&- 8>&- 9>&-; then
+          fail 'Bome exited during startup. See the Bome session log or its user service journal.'
+        fi ;;
+    esac
+    (( SECONDS < deadline )) || fail 'Bome startup timed out. Run waydaw bome status for its current session.'
+    sleep .05
+  done
 }
 
 case "$command" in
@@ -173,10 +201,6 @@ case "$command" in
       fi
       session_health=running
       relay_failed=0
-      bome_exit="$(waydaw_bome_status_code "${session[4]:-}" "$bome_file")"
-      if [[ -n "$bome_exit" ]]; then
-        [[ "$bome_exit" == 0 ]] || session_health=degraded
-      fi
       if waydaw_controller_relay_failed "${session[4]:-}" "$runtime_dir/controller-relay.state"; then
         session_health=degraded
         relay_failed=1
@@ -196,10 +220,6 @@ case "$command" in
         else
           printf '%s\n' "$recording_state"
         fi
-      fi
-      if [[ -n "$bome_exit" ]]; then
-        if [[ "$bome_exit" == 0 ]]; then printf 'bome=stopped\n'; else printf 'bome=failed\n'; fi
-        printf 'bome_exit=%s\nsession_log=%s\n' "$bome_exit" "${session[4]}"
       fi
     elif waydaw_ableton_recovery_pending "$runtime_dir"; then
       printf 'session=recovery-required\nprefix=%s\n' "$prefix"
@@ -231,9 +251,6 @@ case "$command" in
     [[ -d "$runtime_dir" ]] || exit 0
     umask 077
     waydaw_hold_publication_lock "$runtime_dir" 5 || fail 'Session ownership was not published after 5 seconds; retry Stop.'
-    if [[ -e "$runtime_dir/fl-studio.state" ]]; then
-      exec "$ROOT_DIR/bin/fl-studio" stop
-    fi
     if active_session; then
       exec 7>&-
       require_recorded_scope
@@ -260,7 +277,6 @@ case "$command" in
       # A worker may still hold the inherited lock while publishing ownership
       # after supervisor death. Wait for that bounded handoff before recovery.
       flock -w 5 9 || fail 'Session is still starting or stopping after 5 seconds; retry shortly.'
-      [[ ! -e "$runtime_dir/fl-studio.state" ]] || fail 'FL Studio owns the recovery state. Run waydaw stop again.'
       require_session_scope
       waydaw_ableton_recovery_pending "$runtime_dir" || exit 0
       recovery_result=0
@@ -284,8 +300,13 @@ case "$command" in
       rm -f "$state_file"
     fi
     exit 0 ;;
-  start) ;;
-  *) printf 'Usage: %s {start [--with-bome] [--dry-run] [-- project.als]|check [--with-bome]|status|authorize request|stop [--dry-run]|fl-studio}\n' "$0" >&2; exit 2 ;;
+  start)
+    if [[ "$inspect" != 1 && "$with_bome" == 1 && $# == 0 ]] && active_session; then
+      require_recorded_scope
+      start_bome
+      exit 0
+    fi ;;
+  *) printf 'Usage: %s {start [--with-bome] [--dry-run] [-- project.als]|check [--with-bome]|status|authorize request|stop [--dry-run]|fl-studio|bome}\n' "$0" >&2; exit 2 ;;
 esac
 
 guarded_environment
@@ -295,15 +316,10 @@ if [[ "$inspect" == 1 ]]; then
 fi
 umask 077
 mkdir -p "$runtime_dir"
-waydaw_hold_publication_lock "$runtime_dir" 0 || fail 'A guarded WayDAW session is already starting, running, or stopping.'
+waydaw_hold_publication_lock "$runtime_dir" 0 || fail 'An Ableton session is already starting, running, or stopping.'
 exec 9>"$lock_file"
-if ! flock -n 9; then
-  if [[ -f "$runtime_dir/fl-studio.state" ]]; then
-    fail 'Close FL Studio before opening Ableton Live. Save your work in FL Studio and wait for it to close.'
-  fi
-  fail 'A guarded WayDAW session is already starting, running, or stopping.'
-fi
-if [[ -e "$runtime_dir/fl-studio.state" ]] || waydaw_ableton_recovery_pending "$runtime_dir"; then
+flock -n 9 || fail 'An Ableton session is already starting, running, or stopping.'
+if waydaw_ableton_recovery_pending "$runtime_dir"; then
   fail 'Session recovery required; run waydaw stop with the recorded checkout and prefix before starting again.'
 fi
 log_root="${XDG_STATE_HOME:-$HOME/.local/state}/waydaw/logs"
@@ -312,7 +328,7 @@ log_dir="$(mktemp -d "$log_root/$(date +%Y%m%d-%H%M%S)-XXXXXX")"
 touch "$log_dir/preflight"
 waydaw_hold_cleanup_lock "$log_dir"
 printf 'session_log=%s/session.log\n' "$log_dir"
-exec > >(tee --output-error=warn-nopipe -a "$log_dir/session.log" 9>&- 8>&- 7>&-) 2>&1
+exec > >(tee --output-error=warn-nopipe -a "$log_dir/session.log" 9>&- 8>&- 7>&- 6>&-) 2>&1
 birth_time="$(waydaw_process_start "$$")"
 completion_file="$log_dir/cleanup.result"
 cancelled="$log_dir/cancelled"
@@ -352,7 +368,7 @@ cleanup() {
   waydaw_record_cleanup "$log_dir" "$completion_file" "$cleanup_result" "$desktop_exit_reason"
   printf 'session_exit=%s cleanup_exit=%s\n' "$result" "$cleanup_result"
   [[ "$result" != 0 ]] || result="$cleanup_result"
-  exec 9>&- 8>&-
+  exec 9>&- 8>&- 6>&-
   exit "$result"
 }
 trap 'cleanup "$?"' EXIT
@@ -392,9 +408,8 @@ wait_worker_result() {
 }
 
 service_session() {
-  check_bome_runtime
   check_controller_relay_runtime
-  [[ ! -f "$ableton_file" ]] || waydaw_maintain_midi_routes "$ROOT_DIR" "$midi_mode" "$with_bome" "$controller_relay_enabled"
+  [[ ! -f "$ableton_file" ]] || waydaw_maintain_midi_routes "$ROOT_DIR" "$midi_mode" "$controller_relay_enabled" "$runtime_dir"
   check_authorization_requests
 }
 
@@ -405,52 +420,8 @@ notify_runtime_failure() {
     "$1" "$2" 9>&- 8>&- </dev/null >/dev/null 2>&1
 }
 
-check_bome_runtime() {
-  local closing="${1:-0}" message temporary live_open=0 result_file="$log_dir/bome.result"
-  [[ "$with_bome" == 1 && -z "$bome_runtime_exit" ]] || return 0
-  if [[ ! -f "$result_file" ]]; then
-    # Throttle identity checks while Live is running and always check on exit.
-    if [[ "$closing" == 0 ]] && (( SECONDS < bome_owner_check )); then return 0; fi
-    bome_owner_check=$((SECONDS + 1))
-    # The worker stays alive for cleanup after publishing the app's result.
-    # Check again after inspecting ownership to catch an overlapping exit.
-    if waydaw_same_process "$bome_pid" "$bome_birth" "$bome_pid" && [[ ! -f "$result_file" ]]; then
-      return 0
-    fi
-  fi
-  if [[ -f "$result_file" ]]; then
-    bome_runtime_exit="$(waydaw_worker_exit_code "$result_file")"
-    message="Bome exited with code $bome_runtime_exit. MIDI translation is unavailable."
-  else
-    bome_runtime_exit=1
-    message='Bome monitoring failed: its process owner exited without a result. MIDI translation may be unavailable.'
-  fi
-  # This session-owned receipt makes degraded status persistent until cleanup.
-  # A reporting failure must not trigger shutdown of a running Ableton session.
-  if temporary="$(mktemp "$log_dir/.bome-exit-XXXXXX")"; then
-    if ! { printf '%s\n' "$bome_runtime_exit" > "$temporary" && mv -f -- "$temporary" "$log_dir/bome.exit"; }; then
-      rm -f -- "$temporary" || true
-      printf 'WARN: Could not publish Bome runtime status.\n' >&2 || true
-    fi
-  fi
-  if [[ "$bome_runtime_exit" == 0 ]]; then
-    printf 'bome_exit=0; Bome closed normally.\n' || true
-    return 0
-  fi
-  bome_failure="$message See $ROOT_DIR/logs/bome.log"
-  if [[ "$closing" == 0 && ! -f "$log_dir/ableton.result" ]]; then
-    message+=' Ableton remains open so you can save before restarting WayDAW.'
-    live_open=1
-  fi
-  printf 'WARN: %s See %s/logs/bome.log\n' "$message" "$ROOT_DIR" >&2 || true
-  if [[ "$live_open" == 1 ]] && notify_runtime_failure 'WayDAW: Bome stopped' "$message"; then
-    bome_notified=1
-  fi
-  return 0
-}
-
 check_controller_relay_runtime() {
-  local closing="${1:-0}" message title="" result_file="$log_dir/controller-relay.result"
+  local closing="${1:-0}" message title=""
   [[ "$controller_relay_enabled" == 1 && "$controller_relay_runtime_failed" == 0 ]] || return 0
   # Check once more on Live exit so a late relay failure still reaches the log.
   if [[ "$closing" == 0 ]]; then
@@ -459,11 +430,7 @@ check_controller_relay_runtime() {
   fi
   waydaw_controller_relay_failed "$log_dir/session.log" "$runtime_dir/controller-relay.state" || return 0
   controller_relay_runtime_failed=1
-  if [[ -e "$result_file" || -L "$result_file" ]]; then
-    message="The MIDI controller relay exited unexpectedly (exit=$(waydaw_worker_exit_code "$result_file"))."
-  else
-    message='The MIDI controller relay has no verified process owner or exit result.'
-  fi
+  message='The MIDI controller relay has stopped or changed ownership.'
   message+=" Controller input through the relay is unavailable. See $relay_log."
   controller_relay_failure="$message"
   if [[ "$closing" == 0 && ! -f "$log_dir/ableton.result" ]]; then
@@ -478,17 +445,11 @@ check_controller_relay_runtime() {
 }
 
 if [[ "$controller_relay_enabled" == 1 ]]; then
-  relay_log="$log_dir/controller-relay.log"
-  launch_worker controller-relay "$controller_relay" >"$relay_log" 2>&1
-  relay_deadline=$((SECONDS + 5))
-  until grep -Fxq 'controller_relay=ready' "$relay_log"; do
-    [[ ! -f "$log_dir/controller-relay.result" ]] || fail "Controller relay exited. See $relay_log."
-    (( SECONDS < relay_deadline )) || fail "Controller relay startup timed out. See $relay_log."
-    sleep 0.05
-  done
-  [[ ! -f "$log_dir/controller-relay.result" ]] || fail "Controller relay exited. See $relay_log."
-  touch "$log_dir/controller-relay.ready"
+  relay_log="$runtime_dir/controllers.log"
+  waydaw_join_controller_relay "$runtime_dir" "$log_dir" || fail "Controller relay startup failed. See $relay_log."
 fi
+
+if [[ "$with_bome" == 1 ]]; then start_bome; fi
 
 waydaw_prepare_proton_prefix
 export WAYDAW_PREFIX_PREPARED=1
@@ -513,27 +474,6 @@ fi
 if command -v a2jmidid >/dev/null && ! pgrep -x a2jmidid >/dev/null; then
   launch_worker bridge pw-jack a2jmidid -e >"$log_dir/midi-bridge.log" 2>&1
 fi
-if [[ "$with_bome" == 1 ]]; then
-  bome_ready="$log_dir/bome.ready"
-  launch_worker bome env WAYDAW_BOME_READY_FILE="$bome_ready" pw-jack "$ROOT_DIR/bin/bome"
-  bome_pid="$worker_pid"
-  # The host deadline includes pw-jack, winepath, Wine bootstrap, and GUI init.
-  bome_deadline=$((SECONDS + 45))
-  while [[ ! -f "$bome_ready" || "$(cat "$bome_ready")" != ready ]]; do
-    if [[ -f "$log_dir/bome.result" ]] || ! kill -0 "$bome_pid" 2>/dev/null; then
-      fail 'Bome exited during startup; inspect logs/bome.log.'
-    fi
-    (( SECONDS < bome_deadline )) || fail 'Bome readiness timed out after 45 seconds; launch blocked.'
-    sleep 0.05
-  done
-  [[ ! -f "$log_dir/bome.result" ]] || fail 'Bome exited during startup; launch blocked.'
-  bome_birth="$(waydaw_process_start "$bome_pid")" || fail 'Bome process owner exited during startup.'
-  printf 'bome_readiness=gui-initialized\n'
-fi
-bome_runtime_exit=""
-bome_failure=""
-bome_notified=0
-bome_owner_check=$SECONDS
 controller_relay_runtime_failed=0
 controller_relay_failure=""
 controller_relay_notified=0
@@ -556,26 +496,15 @@ else
 fi
 result=0
 wait_worker_result ableton "$worker_pid" || result=$?
-check_bome_runtime 1
 check_controller_relay_runtime 1
-if [[ -n "$bome_runtime_exit" && "$bome_runtime_exit" != 0 ]]; then
-  printf 'WARN: Bome failed during this session (exit=%s); inspect %s/logs/bome.log.\n' "$bome_runtime_exit" "$ROOT_DIR" >&2 || true
-fi
 if [[ "$result" != 0 ]]; then
   desktop_exit_reason="application-exit:$result:Ableton Live exited with code $result."
-else
-  result="${bome_runtime_exit:-0}"
-  if [[ "$result" == 0 && "$controller_relay_runtime_failed" == 1 ]]; then
-    result=1
-  fi
-  if [[ "$result" != 0 ]]; then
-    if [[ -n "$bome_failure" && "$bome_notified" == 0 ]]; then
-      desktop_exit_reason="failure:$result:$bome_failure"
-    elif [[ -n "$controller_relay_failure" && "$controller_relay_notified" == 0 ]]; then
-      desktop_exit_reason="failure:$result:$controller_relay_failure"
-    else
-      desktop_exit_reason="reported-runtime-failure:$result"
-    fi
+elif [[ "$controller_relay_runtime_failed" == 1 ]]; then
+  result=1
+  if [[ "$controller_relay_notified" == 0 ]]; then
+    desktop_exit_reason="failure:$result:$controller_relay_failure"
+  else
+    desktop_exit_reason="reported-runtime-failure:$result"
   fi
 fi
 exit "$result"

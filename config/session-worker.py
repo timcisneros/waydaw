@@ -57,6 +57,7 @@ def run(receipt, result, cancelled, parent, birth, *command):
     finally:
         os.close(9)
         os.closerange(8, 9)  # The cleanup lock is optional for older launchers.
+        os.closerange(6, 7)  # A controller relay lease belongs to the supervisor.
     try:
         status = 143 if stopping else subprocess.Popen(command).wait()
         status = status if status >= 0 else 128 - status
