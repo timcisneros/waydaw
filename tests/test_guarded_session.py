@@ -1228,20 +1228,19 @@ exit 23
         self.releases.add(release)
         self.env.update(TEST_BOME_CHECK=str(gate), TEST_BOME_CHECK_RELEASE=str(release))
         launcher = self.root / "bin/waydaw"
-        check = '    waydaw_same_process "$bome_pid" "$bome_birth" "$bome_pid" && return 0'
+        check = ('    if waydaw_same_process "$bome_pid" "$bome_birth" "$bome_pid"'
+                 ' && [[ ! -f "$result_file" ]]; then\n')
         code = launcher.read_text()
         self.assertEqual(code.count(check), 1)
         # Hold the first successful identity check until Live's result exists.
         # Keep the next polling deadline in the future on slow runners.
-        launcher.write_text(code.replace(check, '''
-    if waydaw_same_process "$bome_pid" "$bome_birth" "$bome_pid"; then
+        launcher.write_text(code.replace(check, check + '''
       if [[ ! -f "$TEST_BOME_CHECK" ]]; then
         bome_owner_check=$((SECONDS + 60))
         touch "$TEST_BOME_CHECK"
         while [[ ! -f "$TEST_BOME_CHECK_RELEASE" ]]; do sleep .02; done
       fi
-      return 0
-    fi'''))
+'''))
         self.script(self.fake / "kdialog", 'printf "dialog:%s\\n" "$*" >> "$TEST_EVENTS"')
         launch = self.start_command("start", "--with-bome", executable="waydaw-desktop",
                                     env={"TEST_WINE_HOLD": "1"})
@@ -1265,6 +1264,52 @@ exit 23
         self.assertIn("--detailederror", self.event_text())
         self.assertNotIn("notification:", self.event_text())
         self.assertIn("session=stopped", self.run_command("status").stdout)
+
+    def test_bome_result_published_during_final_ownership_check_is_reported(self):
+        gate, release, close_live = [self.home / name for name in
+                                     ("final-bome-check", "release-bome-check", "close-live")]
+        self.releases.add(release)
+        self.env.update(TEST_BOME_CHECK=str(gate), TEST_BOME_CHECK_RELEASE=str(release),
+                        TEST_LIVE_CLOSE=str(close_live))
+        launcher = self.root / "bin/waydaw"
+        check = '    if waydaw_same_process "$bome_pid" "$bome_birth" "$bome_pid"'
+        code = launcher.read_text()
+        self.assertEqual(code.count(check), 1)
+        launcher.write_text(code.replace(check, '''
+    if [[ "$closing" == 1 ]]; then
+      touch "$TEST_BOME_CHECK"
+      while [[ ! -f "$TEST_BOME_CHECK_RELEASE" ]]; do sleep .02; done
+    fi
+''' + check))
+        wine = self.runner / "wine"
+        code = wine.read_text()
+        wait = 'while [[ ! -e "$TEST_STOP" ]]; do sleep 0.05; done'
+        self.assertEqual(code.count(wait), 1)
+        wine.write_text(code.replace(wait, '''
+finish="$TEST_STOP"
+if [[ "$*" == *'Ableton Live 12 Suite.exe'* ]]; then finish="$TEST_LIVE_CLOSE"; fi
+while [[ ! -e "$finish" ]]; do sleep .05; done
+'''))
+        self.script(self.fake / "kdialog", 'printf "dialog:%s\\n" "$*" >> "$TEST_EVENTS"')
+        launch = self.start_command("start", "--with-bome", executable="waydaw-desktop",
+                                    env={"TEST_WINE_HOLD": "1", "TEST_BOME_RUNTIME_EXIT": "23"})
+        self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), launch)
+        state = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw/session.state"
+        log_dir = Path(state.read_text().splitlines()[4]).parent
+        close_live.touch()
+        self.wait_for(gate.exists, launch)
+        result = log_dir / "bome.result"
+        self.assertFalse(result.exists())
+        self.bome_stop.touch()
+        self.wait_for(result.is_file, launch)
+        self.assertEqual(result.read_text().strip(), "23")
+        release.touch()
+        launch.communicate(timeout=7)
+        self.assertEqual(launch.returncode, 23)
+        self.assertIn("session_exit=23 cleanup_exit=0", self.session_log_text())
+        self.assertIn("--detailederror", self.event_text())
+        self.assertIn("Bome exited with code 23", self.event_text())
+        self.assertNotIn("notification:", self.event_text())
 
     def test_bome_status_falls_back_when_health_publication_fails(self):
         self.script(self.fake / "mv", '''

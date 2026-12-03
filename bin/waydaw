@@ -373,19 +373,24 @@ notify_runtime_failure() {
 }
 
 check_bome_runtime() {
-  local closing="${1:-0}" message temporary live_open=0
+  local closing="${1:-0}" message temporary live_open=0 result_file="$log_dir/bome.result"
   [[ "$with_bome" == 1 && -z "$bome_runtime_exit" ]] || return 0
-  if [[ -f "$log_dir/bome.result" ]]; then
-    bome_runtime_exit="$(waydaw_worker_exit_code "$log_dir/bome.result")"
-    message="Bome exited with code $bome_runtime_exit. MIDI translation is unavailable."
-  elif [[ "$closing" == 1 ]] || (( SECONDS >= bome_owner_check )); then
+  if [[ ! -f "$result_file" ]]; then
     # Throttle identity checks while Live is running and always check on exit.
+    if [[ "$closing" == 0 ]] && (( SECONDS < bome_owner_check )); then return 0; fi
     bome_owner_check=$((SECONDS + 1))
-    waydaw_same_process "$bome_pid" "$bome_birth" "$bome_pid" && return 0
+    # The worker stays alive for cleanup after publishing the app's result.
+    # Check again after inspecting ownership to catch an overlapping exit.
+    if waydaw_same_process "$bome_pid" "$bome_birth" "$bome_pid" && [[ ! -f "$result_file" ]]; then
+      return 0
+    fi
+  fi
+  if [[ -f "$result_file" ]]; then
+    bome_runtime_exit="$(waydaw_worker_exit_code "$result_file")"
+    message="Bome exited with code $bome_runtime_exit. MIDI translation is unavailable."
+  else
     bome_runtime_exit=1
     message='Bome monitoring failed: its process owner exited without a result. MIDI translation may be unavailable.'
-  else
-    return 0
   fi
   # This session-owned receipt makes degraded status persistent until cleanup.
   # A reporting failure must not trigger shutdown of a running Ableton session.
