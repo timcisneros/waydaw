@@ -115,9 +115,9 @@ on the Launchpad track. For direct Launchpad use, select
 The route check reports the Bome and Live subscriptions. The controller
 relay log shows when each physical device connects or disconnects. A relay
 session requires a verified session-owned relay to establish MIDI connections.
-`clear-live-routes` checks each connection before disconnecting it. If the
-relay disappears during cleanup, the command can still remove the other
-verified links.
+`clear-live-routes` verifies each link before disconnecting it. It can still
+remove verified links into Live when a Launchpad or MIDI Through source is
+ambiguous or the relay disappears.
 During the physical socket-swap test, both USB sockets and both hardware ALSA
 addresses changed while the Live and Bome subscriptions stayed in place.
 Live recorded fresh volume, pan, and mute automation from the XL and a new

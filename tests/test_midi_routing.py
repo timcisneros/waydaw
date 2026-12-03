@@ -375,6 +375,45 @@ class MidiCommandTests(unittest.TestCase):
                 midi.main(["route", "--apply"])
             run.assert_not_called()
 
+    def test_clear_skips_ambiguous_sources_and_disconnects_verified_links(self):
+        cases = (
+            ("launchpad", "20:0", "14:0", "direct",
+             "client 30: 'Launchpad Mini MK3' [type=kernel,card=3]\n    0 'Launchpad Mini MK3 MIDI 1'\n"),
+            ("midi_bus", "14:0", "20:0", "bome",
+             "client 30: 'Midi Through' [type=kernel]\n    0 'Midi Through Port-0'\n"),
+        )
+        for label, ambiguous, verified, mode, extra_port in cases:
+            with self.subTest(source=label):
+                ports, _ = midi.parse_ports(INVENTORY + extra_port)
+                preserved = {("14:0", "128:0"), (ambiguous, "129:0"), ("30:0", "129:0")}
+                links = preserved | {(verified, "129:0")}
+
+                def disconnect(command, **_):
+                    links.remove(tuple(command[2:]))
+                    return Mock(returncode=0)
+
+                with patch.object(midi, "snapshot", side_effect=lambda: (ports, set(links))), \
+                     patch.object(midi, "guarded_application", return_value=self.app), \
+                     patch.object(midi.subprocess, "run", side_effect=disconnect) as run, \
+                     patch("builtins.print"):
+                    with self.assertRaisesRegex(midi.RoutingError, f"Ambiguous {label}"):
+                        midi.main(["route", "--mode", mode, "--apply"])
+                    run.assert_not_called()
+                    self.assertEqual(midi.main(["clear", "--mode", mode, "--apply"]), 0)
+                    self.assertEqual(links, preserved)
+                    self.assertEqual(run.call_args.args[0], ["aconnect", "-d", verified, "129:0"])
+
+    def test_clear_requires_an_unambiguous_live_input(self):
+        ports, _ = midi.parse_ports(INVENTORY + """client 130: 'WINE midi driver' [type=user,pid=4200]
+    0 'WINE ALSA Input '
+""")
+        with patch.object(midi, "snapshot", return_value=(ports, {("14:0", "129:0")})), \
+             patch.object(midi, "guarded_application", return_value=self.app), \
+             patch.object(midi.subprocess, "run") as run:
+            with self.assertRaisesRegex(midi.RoutingError, "Ambiguous ableton"):
+                midi.main(["clear", "--apply"])
+            run.assert_not_called()
+
     def test_clear_continues_when_the_relay_changes_during_cleanup(self):
         original_ports, _ = midi.parse_ports(INVENTORY + """client 132: 'WayDAW Controllers' [type=user,pid=5011]
     0 'WayDAW Launchpad S'

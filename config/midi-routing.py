@@ -110,25 +110,27 @@ def guarded_application(root, runtime, role="ableton", proc_root=Path("/proc")):
     return {"pid": matches[0][0], "birth": matches[0][1], "session": session, "owner": owner}
 
 
-def choose(label, candidates, override=None):
+def choose(label, candidates, override=None, *, skip_ambiguous=False):
     if override:
         candidates = [p for p in candidates if p["address"] == override]
-    if not candidates:
-        return None
-    if len(candidates) != 1:
+    if len(candidates) == 1:
+        return candidates[0]["address"]
+    if candidates and not skip_ambiguous:
         raise RoutingError(f"Ambiguous {label} ports; select an explicit WAYDAW_{label.upper()}_PORT")
-    return candidates[0]["address"]
+    return None
 
 
-def select_ports(ports, application_pid, environment):
-    values = list(ports.values())
+def select_ports(ports, application_pid, environment, *, clear=False):
+    bus_override = environment.get("WAYDAW_MIDI_BUS_PORT")
+    launchpads = [port for port in ports.values()
+                  if port["client_name"].startswith("Launchpad") and "MIDI" in port["name"]]
+    buses = [port for port in ports.values()
+             if port["client_name"] == "Midi Through" and port["name"].startswith("Midi Through Port-")
+             and (bus_override or port["name"] == "Midi Through Port-0")]
     return {
-        "launchpad": choose("launchpad", [p for p in values if p["client_name"].startswith("Launchpad")
-                                          and "MIDI" in p["name"]], environment.get("WAYDAW_LAUNCHPAD_PORT")),
-        "bus": choose("midi_bus", [p for p in values if p["client_name"] == "Midi Through"
-                                  and p["name"].startswith("Midi Through Port-")
-                                  and (environment.get("WAYDAW_MIDI_BUS_PORT") or p["name"] == "Midi Through Port-0")],
-                      environment.get("WAYDAW_MIDI_BUS_PORT")),
+        "launchpad": choose("launchpad", launchpads, environment.get("WAYDAW_LAUNCHPAD_PORT"),
+                            skip_ambiguous=clear),
+        "bus": choose("midi_bus", buses, bus_override, skip_ambiguous=clear),
         "ableton": ableton_input(ports, application_pid),
     }
 
@@ -245,7 +247,7 @@ def session_relay_input(ports, app, runtime):
 
 
 def select_session_ports(ports, app, runtime, *, clear=False):
-    selected = select_ports(ports, app["pid"], os.environ)
+    selected = select_ports(ports, app["pid"], os.environ, clear=clear)
     try:
         relay_input = session_relay_input(ports, app, runtime)
     except (OSError, ValueError, IndexError):
