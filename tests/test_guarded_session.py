@@ -2351,7 +2351,7 @@ fi
                 status = self.run_command("status")
                 self.assertIn("session=running\napp=fl-studio\n", status.stdout)
                 self.assertIn(f"pid={launch.pid}\n", status.stdout)
-                self.assertIn("already starting, running, or stopping", self.run_command("start").stdout)
+                self.assertIn("Close FL Studio before opening Ableton Live", self.run_command("start").stdout)
                 if signal_to_send is not None:
                     launch.send_signal(signal_to_send)
                     self.assertEqual(launch.wait(timeout=6),
@@ -2368,6 +2368,25 @@ fi
                 self.assertFalse(self.fixture_processes())
                 self.assertIn("session=stopped", self.run_command("status").stdout)
                 self.assertNotIn(f"wineserver:{self.prefix}:", self.event_text())
+
+    def test_desktop_start_explains_why_fl_studio_blocks_ableton(self):
+        prefix, executable = self.make_fl_studio_fixture()
+        self.script(self.fake / "kdialog", 'printf "dialog:%s\\n" "$*" >> "$TEST_EVENTS"')
+        launch = self.start_command("fl-studio", env={"TEST_WINE_HOLD": "1"})
+        self.wait_for(lambda: f"wine:{prefix}:{executable}:" in self.event_text(), launch)
+
+        blocked = self.run_command("start", executable="waydaw-desktop")
+        self.assertEqual(blocked.returncode, 1, blocked.stdout)
+        self.assertIn("--detailederror Close FL Studio before opening Ableton Live", self.event_text())
+        self.assertIsNone(launch.poll())
+        self.assertNotIn(f"wine:{self.prefix}:", self.event_text())
+
+        self.stop.touch()
+        launch.communicate(timeout=6)
+        self.assertEqual(launch.returncode, 0)
+        self.stop.unlink()
+        started = self.run_command("start")
+        self.assertEqual(started.returncode, 0, started.stdout)
 
     def shorten_timeouts(self):
         # Exercise GNU timeout and signal escalation with short deadlines.

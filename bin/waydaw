@@ -277,7 +277,12 @@ fi
 umask 077
 mkdir -p "$runtime_dir"
 exec 9>"$lock_file"
-flock -n 9 || fail 'A guarded WayDAW session is already starting, running, or stopping.'
+if ! flock -n 9; then
+  if [[ -f "$runtime_dir/fl-studio.state" ]]; then
+    fail 'Close FL Studio before opening Ableton Live. Save your work in FL Studio and wait for it to close.'
+  fi
+  fail 'A guarded WayDAW session is already starting, running, or stopping.'
+fi
 if [[ -e "$runtime_dir/fl-studio.state" ]] || waydaw_ableton_recovery_pending "$runtime_dir"; then
   fail 'Session recovery required; run waydaw stop with the recorded checkout and prefix before starting again.'
 fi

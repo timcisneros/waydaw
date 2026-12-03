@@ -34,6 +34,8 @@ if [[ "$result" != 0 ]]; then
     details_log="$session_log"
     details+=$'\n\n'"Session log: $session_log"$'\n'"$(tail -n 40 "$session_log" || true)"
     diagnosis="$(awk '/^ERROR: recording profile: / {sub(/^ERROR: recording profile: /, ""); last=$0} END {print last}' "$session_log")"
+  elif [[ "$command" == start || "$command" == fl-studio ]]; then
+    diagnosis="$(awk '/^ERROR: / {sub(/^ERROR: /, ""); last=$0} END {print last}' "$log_file")"
   fi
   message="WayDAW could not complete '$command'. See Details or the log: $details_log"
   if [[ -n "$diagnosis" ]]; then message="$diagnosis"$'\n\n'"See Details or the log: $details_log"; fi
