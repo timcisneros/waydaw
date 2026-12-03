@@ -47,7 +47,7 @@ if [[ "${1:-}" == status && $# == 1 ]]; then
   elif [[ -e "$receipt" ]]; then
     printf 'session=recovery-required\napp=fl-studio\n'
   else
-    printf 'session=stopped\n'
+    printf 'session=%s\n' "$(waydaw_idle_session_status "$lock")"
   fi
   exit 0
 fi

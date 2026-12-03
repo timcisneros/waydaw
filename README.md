@@ -286,6 +286,10 @@ does not disable.
 ./bin/waydaw stop
 ```
 
+During startup or cleanup, `status` reports `session=busy` when the shared
+lock is held and there is no session record to report. Retry Status after
+the transition. If WayDAW cannot inspect the lock, it reports `session=unknown`.
+
 `stop` is emergency recovery: it terminates the copied-prefix Wine session,
 so unsaved work may be lost. Prefer saving and closing Ableton normally.
 Stop validates the supervisor PID and birth time before signalling it.

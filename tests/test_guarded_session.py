@@ -1683,6 +1683,34 @@ raise SystemExit(0 if Path(os.environ["TEST_MIDI_READY"]).exists() else 1)
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("cleanup_exit=1", self.session_log_text())
 
+    def test_status_reports_busy_before_startup_publishes_ownership(self):
+        runtime = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw"
+        ready, release = self.home / "startup-ready", self.home / "startup-release"
+        hold = '''
+touch "$TEST_STARTUP_READY"
+while [[ ! -e "$TEST_STARTUP_RELEASE" ]]; do sleep .02; done
+'''
+        self.script(self.fake / "systemctl", hold)
+        self.make_fl_studio_fixture()
+        self.script(self.fake / "wineserver", hold)
+        env = {"TEST_STARTUP_READY": str(ready), "TEST_STARTUP_RELEASE": str(release)}
+        for command, receipt in (("start", "session.state"), ("fl-studio", "fl-studio.state")):
+            with self.subTest(command=command):
+                ready.unlink(missing_ok=True)
+                release.unlink(missing_ok=True)
+                process = self.start_command(command, env=env)
+                try:
+                    self.wait_for(ready.exists, process)
+                    self.assertFalse((runtime / receipt).exists())
+                    self.assertEqual(self.run_command("status").stdout, "session=busy\n")
+                    if command == "fl-studio":
+                        self.assertEqual(self.run_command("fl-studio", "status").stdout, "session=busy\n")
+                finally:
+                    release.touch()
+                    output, _ = process.communicate(timeout=8)
+                self.assertEqual(process.returncode, 0, output)
+                self.assertIn("session=stopped", self.run_command("status").stdout)
+
     def test_crashed_supervisor_blocks_start_until_explicit_recovery(self):
         process = self.launch(TEST_WINE_HOLD="1")
         try:

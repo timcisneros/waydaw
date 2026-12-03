@@ -8,6 +8,26 @@ waydaw_ableton_recovery_pending() {
   return 1
 }
 
+waydaw_idle_session_status() {
+  local lock="$1" identity major minor inode device status
+  if [[ ! -e "$lock" && ! -L "$lock" ]]; then
+    printf 'stopped\n'
+    return
+  fi
+  if [[ ! -f "$lock" ]] || ! identity="$(stat -Lc '%Hd %Ld %i' -- "$lock")"; then
+    printf 'unknown\n'
+    return
+  fi
+  read -r major minor inode <<<"$identity"
+  printf -v device '%02x:%02x:%s' "$major" "$minor" "$inode"
+  # Observing the kernel lock table keeps Status from contending with Start.
+  status="$(awk -v device="$device" '
+    $2 == "FLOCK" && $6 == device {held=1; exit}
+    END {print held ? "busy" : "stopped"}
+  ' /proc/locks)" || status=unknown
+  printf '%s\n' "$status"
+}
+
 waydaw_process_start() {
   local stat
   [[ "$1" =~ ^[0-9]+$ && -r "/proc/$1/stat" ]] || return 1

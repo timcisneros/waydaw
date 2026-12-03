@@ -203,7 +203,9 @@ case "$command" in
         printf 'recorded_prefix=%s\nrecorded_checkout=%s\n' "${session[2]}" "${session[3]}"
       fi
     else
-      printf 'session=stopped\nprefix=%s\n' "$prefix"
+      session_health="$(waydaw_idle_session_status "$lock_file")"
+      printf 'session=%s\n' "$session_health"
+      if [[ "$session_health" == stopped ]]; then printf 'prefix=%s\n' "$prefix"; fi
     fi
     exit 0 ;;
   authorize)
