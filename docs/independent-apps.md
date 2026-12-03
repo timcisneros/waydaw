@@ -57,6 +57,24 @@ enabled, Live uses the MIDI Through return for the Launchpad and the relay
 directly for the Launch Control XL. Inspect the active route with
 `./bin/bome-validation-check`. [MIDI setup and reconnect behavior](midi-routing.md)
 
+## Validation on the installed machine
+
+All three apps ran together in their separate prefixes. Live reported the
+stock profile while FL Studio held the built-in output. FL Studio saved and
+reopened its test project. Its supervisor crash and scoped recovery left
+Live and Bome running. Stopping Live left FL Studio and Bome running.
+
+Both controllers were unplugged and reconnected while all three apps stayed
+open. The two virtual ports kept their addresses. A Launchpad note-on and
+note-off reached MIDI Through via Bome. The XL fader, knob, and button reached
+Live's subscribed relay port.
+
+Later cold-start failures still require diagnosis. Live timed out before
+opening its Set with both the current and preceding launchers. Bome started
+its MIDI manager but stalled before opening the configured project on repeat
+launches. Both failures reproduced with the controllers disconnected.
+Sustained concurrent recording remains unverified.
+
 ## Rollback
 
 Save work, close the apps, and verify that each status reports `session=stopped`.
