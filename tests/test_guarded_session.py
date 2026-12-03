@@ -2547,9 +2547,9 @@ exec "{self.runner}/wine" "$@"
         self.assertNotEqual(rejected.returncode, 0, rejected.stdout)
         self.assertIn("requires Wine 11.21 or newer", rejected.stdout)
         directory = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw"
-        directory.mkdir(parents=True)
-        with (directory / "session.lock").open("w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        self.assertFalse((directory / "fl-studio.state").exists())
+        with (directory / "session.lock").open("r") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             blocked = self.run_command("fl-studio")
             self.assertNotEqual(blocked.returncode, 0, blocked.stdout)
             self.assertIn("Close the running WayDAW session", blocked.stdout)
