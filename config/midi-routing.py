@@ -308,6 +308,10 @@ def snapshot():
     return parse_ports(result.stdout)
 
 
+def port_metadata_changed(original, current, addresses):
+    return any(original.get(address) != current.get(address) for address in addresses)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("inspect", "check", "route", "clear", "maintain-xl"))
@@ -361,6 +365,7 @@ def main(argv=None):
     if args.apply:
         if not clear and not project_ready:
             raise RoutingError("Bome project ports are not connected: route Launchpad input to MIDI Through in Bome first")
+        route_addresses = (*selected.values(), *bome_addresses["inputs"], *outputs)
         for action, src, dst in plan:
             if guarded_application(root, runtime) != app:
                 raise RoutingError("Session changed before MIDI routing")
@@ -374,9 +379,9 @@ def main(argv=None):
                 # Check this link's endpoints. Loss of a different source
                 # leaves verified disconnections in the original plan valid.
                 if (dst != current["ableton"] or src not in known_live_sources(current)
-                        or any(ports[address] != current_ports[address] for address in (src, dst))):
+                        or port_metadata_changed(ports, current_ports, (src, dst))):
                     continue
-            elif current != selected:
+            elif current != selected or port_metadata_changed(ports, current_ports, route_addresses):
                 raise RoutingError("MIDI ports changed before routing")
             if bome is not None and bome_ports(current_ports, bome) != bome_addresses:
                 raise RoutingError("Bome ports changed before routing")
@@ -388,7 +393,7 @@ def main(argv=None):
                     raise RoutingError(f"Could not {action} MIDI route {src} -> {dst}")
         current_ports, actual = snapshot()
         current = select_session_ports(current_ports, app, runtime, clear=clear)
-        if not clear and current != selected:
+        if not clear and (current != selected or port_metadata_changed(ports, current_ports, route_addresses)):
             raise RoutingError("MIDI ports changed while routing")
         if guarded_application(root, runtime) != app:
             raise RoutingError("Session changed while routing")
@@ -397,6 +402,8 @@ def main(argv=None):
             raise RoutingError("Bome session or ports changed while routing")
         if any(((src, dst) in actual) != (action == "connect") for action, src, dst in plan):
             raise RoutingError("MIDI routing did not reach the requested state")
+        if clear and current["ableton"] is not None and changes(current, actual, args.mode, clear=True):
+            raise RoutingError("Verified MIDI routes remain after cleanup")
         report["applied"] = True
         report["ports"] = current
         report["connections"] = sorted(actual)

@@ -117,7 +117,9 @@ relay log shows when each physical device connects or disconnects. A relay
 session requires a verified session-owned relay to establish MIDI connections.
 `clear-live-routes` verifies each link before disconnecting it. It can still
 remove verified links into Live when a Launchpad or MIDI Through source is
-ambiguous or the relay disappears.
+ambiguous or the relay disappears. If another verified link appears during
+cleanup and remains connected at the final check, the command reports incomplete
+cleanup. Rerun it once the port changes have settled.
 During the physical socket-swap test, both USB sockets and both hardware ALSA
 addresses changed while the Live and Bome subscriptions stayed in place.
 Live recorded fresh volume, pan, and mute automation from the XL and a new

@@ -459,6 +459,25 @@ class MidiCommandTests(unittest.TestCase):
                                      [["aconnect", "-d", *physical], ["aconnect", "-d", *bus]])
                 self.assertEqual(links, {unrelated} if disappears else {unrelated, relay})
 
+    def test_clear_reports_a_new_verified_link_after_the_original_plan(self):
+        ports, _ = midi.parse_ports(INVENTORY)
+        bus = ("14:0", "129:0")
+        physical = ("20:0", "129:0")
+        unrelated = ("14:0", "128:0")
+        for has_plan in (False, True):
+            with self.subTest(has_plan=has_plan):
+                initial = {unrelated, bus} if has_plan else {unrelated}
+                snapshots = [(ports, initial)] * (2 if has_plan else 1)
+                snapshots.append((ports, {physical, unrelated}))
+                with patch.object(midi, "snapshot", side_effect=snapshots), \
+                     patch.object(midi, "guarded_application", return_value=self.app), \
+                     patch.object(midi.subprocess, "run", return_value=Mock(returncode=0)) as run, \
+                     patch("builtins.print"):
+                    with self.assertRaisesRegex(midi.RoutingError, "Verified MIDI routes remain after cleanup"):
+                        midi.main(["clear", "--mode", "direct", "--apply"])
+                    commands = [["aconnect", "-d", *bus]] if has_plan else []
+                    self.assertEqual([call.args[0] for call in run.call_args_list], commands)
+
     def test_inspect_accepts_ableton_only_session_and_uses_runtime_fallback(self):
         ports, links = midi.parse_ports(INVENTORY)
         with tempfile.TemporaryDirectory() as state, \
@@ -499,6 +518,40 @@ class MidiCommandTests(unittest.TestCase):
              patch.object(midi.subprocess, "run") as run, patch("builtins.print"):
             with self.assertRaisesRegex(midi.RoutingError, "ports changed"):
                 midi.main(["route", "--apply"])
+            run.assert_not_called()
+
+    def test_route_detects_a_replacement_launchpad_at_the_same_address(self):
+        original, _ = midi.parse_ports(INVENTORY)
+        replacement, _ = midi.parse_ports(INVENTORY.replace("Launchpad S", "Launchpad Mini MK3"))
+        link = ("20:0", "129:0")
+        for replaced_before_apply in (True, False):
+            with self.subTest(replaced_before_apply=replaced_before_apply):
+                before_apply = replacement if replaced_before_apply else original
+                snapshots = [(original, set()), (before_apply, set()), (replacement, {link})]
+                with patch.object(midi, "snapshot", side_effect=snapshots), \
+                     patch.object(midi, "guarded_application", return_value=self.app), \
+                     patch.object(midi.subprocess, "run", return_value=Mock(returncode=0)) as run, \
+                     patch("builtins.print"):
+                    phase = "before routing" if replaced_before_apply else "while routing"
+                    with self.assertRaisesRegex(midi.RoutingError, f"MIDI ports changed {phase}"):
+                        midi.main(["route", "--mode", "direct", "--apply"])
+                    commands = [] if replaced_before_apply else [["aconnect", *link]]
+                    self.assertEqual([call.args[0] for call in run.call_args_list], commands)
+
+    def test_reconnect_rejects_a_recreated_bome_input_at_the_same_address(self):
+        inventory = INVENTORY + "client 150: 'WINE midi driver' [type=user,pid=4300]\n    1 'WINE ALSA Output #1'\n"
+        original, _ = midi.parse_ports(inventory)
+        replacement, _ = midi.parse_ports(inventory.replace("pid=4300]", "pid=4301]", 1))
+        links = {("150:1", "14:0"), ("14:0", "129:0")}
+        bome = {"inputs": ["128:0"], "outputs": ["150:1"]}
+        with patch.object(midi, "snapshot", side_effect=[(original, links), (replacement, links),
+                          (replacement, links | {("20:0", "128:0")})]), \
+             patch.object(midi, "bome_ports", return_value=bome), \
+             patch.object(midi, "guarded_application", return_value=self.app), \
+             patch.object(midi.subprocess, "run", return_value=Mock(returncode=0)) as run, \
+             patch("builtins.print"):
+            with self.assertRaisesRegex(midi.RoutingError, "MIDI ports changed before routing"):
+                midi.main(["route", "--reconnect", "--apply"])
             run.assert_not_called()
 
 
