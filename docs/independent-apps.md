@@ -110,6 +110,23 @@ the dedicated prefix. Bome's scoped supervisor recovery left Live and the
 controller relay running. The configured Bome project kept its original
 checksum.
 
+A separate three-app test stopped the native relay worker while Live, FL
+Studio, and Bome remained open. Live and Bome reported degraded MIDI. The
+replacement reclaimed the original ALSA addresses, the Launchpad hardware
+reply passed through Bome again, and the Launch Control XL subscription was
+restored. A subsequent physical reconnect delivered a Launchpad note and XL
+control changes to the original sessions. KDE Start with Bome reused the same
+Bome session, and both terminal and KDE Stop checks preserved sibling sessions.
+
+Live retained its guarded 1,024-frame, 48 kHz profile when FL Studio started
+playback on the same physical output after Live’s launch. In a recording
+pilot, the return stream contained 1,024 silent frames during the Record
+transition. A control with FL Studio closed showed a similar gap during
+calibration, and tracing placed the first deadline miss in Live’s audio
+callback. The callback took 26.3 ms against a 21.3 ms period. The hardware
+error counter stayed unchanged in that control. Sustained concurrent recording
+still requires qualification.
+
 ## Rollback
 
 Save work, close the apps, and verify that each status reports `session=stopped`.
@@ -119,6 +136,7 @@ Run `./bin/waydaw <app> stop` to recover any app that reports
 `./bin/install-waydaw-desktop --uninstall-bome` removes the managed Bome entry.
 `./bin/install-waydaw-desktop --uninstall-fl-studio` removes the FL Studio entry.
 To revert the entire rollout, uninstall the managed entries, then use the prior
-checkout and reinstall its desktop entries from that checkout. The Bome
+checkout, rebuild its controller relay with `./compat/waydaw-midi/build.sh`,
+and reinstall its desktop entries. The Bome
 installation in the older Live prefix is available to that checkout. Preserve
 both copies of Bome's settings and keep registration files in private storage.
