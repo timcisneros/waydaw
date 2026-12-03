@@ -462,6 +462,7 @@ while not Path(os.environ["TEST_STOP"]).exists():
             installed = (applications / name).read_text()
             self.assertIn('waydaw-desktop" authorize ', installed)
             self.assertNotIn("WINEPREFIX=legacy", installed)
+            self.assertNotIn("WAYDAW_DESKTOP_LAUNCHER=", installed)
             self.assertNotIn("X-KDE-AliasFor=", installed)
             self.assertIn("MimeType=", installed)
             if shutil.which("desktop-file-validate"):
@@ -2250,7 +2251,9 @@ exit 99
     def test_desktop_install_print_and_uninstall(self):
         result = self.run_command("--print", executable="install-waydaw-desktop")
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn(f'Exec="{self.root}/bin/waydaw-desktop" start', result.stdout)
+        launcher = f'Exec=env WAYDAW_DESKTOP_LAUNCHER=waydaw "{self.root}/bin/waydaw-desktop"'
+        self.assertIn(f"{launcher} start\n", result.stdout)
+        self.assertIn(f"{launcher} start --with-bome\n", result.stdout)
         self.assertIn('Terminal=false', result.stdout)
         self.assertFalse(Path(self.env["XDG_DATA_HOME"]).exists())
         self.assertFalse(Path(self.env["XDG_STATE_HOME"]).exists())
@@ -2545,7 +2548,7 @@ exit 17
             result = self.run_command(executable="install-waydaw-desktop")
             self.assertEqual(result.returncode, 0, result.stdout)
         installed = desktop.read_text()
-        self.assertIn(f'Exec="{self.root}/bin/waydaw-desktop" start\n', installed)
+        self.assertIn(f'Exec=env WAYDAW_DESKTOP_LAUNCHER=ableton "{self.root}/bin/waydaw-desktop" start\n', installed)
         self.assertIn("Icon=ableton-original\n", installed)
         self.assertIn("StartupWMClass=ableton.exe\n", installed)
         self.assertIn("StartupNotify=true\n", installed)
@@ -2574,7 +2577,7 @@ exit 17
         self.root = self.root.rename(self.root.with_name("moved checkout with spaces"))
         result = self.run_command(executable="install-waydaw-desktop")
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertIn(f'Exec="{self.root}/bin/waydaw-desktop" start\n', desktop.read_text())
+        self.assertIn(f'Exec=env WAYDAW_DESKTOP_LAUNCHER=ableton "{self.root}/bin/waydaw-desktop" start\n', desktop.read_text())
         desktop.write_text(original.replace("first.lnk", "regenerated.lnk"))
         result = self.run_command(executable="install-waydaw-desktop")
         self.assertEqual(result.returncode, 0, result.stdout)

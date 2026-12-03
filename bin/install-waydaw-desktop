@@ -38,11 +38,12 @@ def desktop_string(value):
     return value.replace('\\', '\\\\').replace('\t', '\\t').replace('\r', '\\r').replace('\n', '\\n')
 
 launcher = argument(root + '/bin/waydaw-desktop')
+waydaw_launcher = f'env WAYDAW_DESKTOP_LAUNCHER=waydaw {launcher}'
 entry = f'''[Desktop Entry]
 Type=Application
 Name=WayDAW
 Comment=Guarded Ableton session on KDE Plasma Wayland
-Exec={launcher} start
+Exec={waydaw_launcher} start
 Icon=audio-x-generic
 Terminal=false
 Categories=AudioVideo;Audio;
@@ -50,7 +51,7 @@ Actions=FullSession;Check;Stop;
 
 [Desktop Action FullSession]
 Name=Start with Bome
-Exec={launcher} start --with-bome
+Exec={waydaw_launcher} start --with-bome
 
 [Desktop Action Check]
 Name=Check environment
@@ -169,6 +170,7 @@ def redirect_ableton(original, command='start', field=''):
     if command == 'start':
         # KWin can resolve the top-level WayDAW ID for launch feedback.
         updates['X-KDE-AliasFor'] = dedicated
+        updates['Exec'] = f'env WAYDAW_DESKTOP_LAUNCHER=ableton {updates["Exec"]}'
     else:
         updates['StartupNotify'] = 'false'
     body = []

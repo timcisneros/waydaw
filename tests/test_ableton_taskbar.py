@@ -24,11 +24,16 @@ class TaskbarTests(unittest.TestCase):
             receipt.write_text(json.dumps({"version": 1, "applications": str(applications), "installed": contents}))
             ableton.write_text("Ableton")
             waydaw.write_text("WayDAW")
-            self.assertEqual(TASKBAR["installed_launcher"](applications, receipt), ableton)
+            select = TASKBAR["installed_launcher"]
+            self.assertEqual(select(applications, receipt), ableton)
+            self.assertEqual(select(applications, receipt, "ableton"), ableton)
+            self.assertEqual(select(applications, receipt, "waydaw"), waydaw)
+            self.assertIsNone(select(applications, receipt, "fl-studio"))
             ableton.write_text("Modified independently")
-            self.assertEqual(TASKBAR["installed_launcher"](applications, receipt), waydaw)
+            self.assertEqual(select(applications, receipt), waydaw)
+            self.assertIsNone(select(applications, receipt, "ableton"))
             waydaw.unlink()
-            self.assertIsNone(TASKBAR["installed_launcher"](applications, receipt))
+            self.assertIsNone(select(applications, receipt))
 
     def test_client_list_filters_for_ableton_under_proton(self):
         output = """0x00000001 0 500 steam_proton.steam_proton fixture Untitled - Ableton Live 12 Suite

@@ -11,15 +11,22 @@ import time
 
 DESKTOP_FILE = "_KDE_NET_WM_DESKTOP_FILE"
 LIVE_TITLE = "Ableton Live 12 Suite"
+LAUNCHERS = {
+    "ableton": "wine/Programs/Ableton Live 12 Suite.desktop",
+    "waydaw": "com.timcis.WayDAW.desktop",
+}
 
 
-def installed_launcher(applications, receipt):
+def installed_launcher(applications, receipt, launcher=None):
+    if launcher is not None and launcher not in LAUNCHERS:
+        return None
+    names = (LAUNCHERS[launcher],) if launcher is not None else LAUNCHERS.values()
     try:
         record = json.loads(receipt.read_text())
         if record.get("version") != 1 or record.get("applications") != str(applications):
             return None
         installed = record["installed"]
-        for name in ("wine/Programs/Ableton Live 12 Suite.desktop", "com.timcis.WayDAW.desktop"):
+        for name in names:
             path = applications / name
             if name in installed and path.is_file() and not path.is_symlink() and path.read_text() == installed[name]:
                 return path
@@ -70,7 +77,8 @@ def main(parent):
     data = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share")
     state = Path(os.environ.get("XDG_STATE_HOME") or home / ".local/state")
     runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or state) / "waydaw"
-    desktop = installed_launcher(data / "applications", state / "waydaw/desktop-install.json")
+    desktop = installed_launcher(data / "applications", state / "waydaw/desktop-install.json",
+                                 os.environ.get("WAYDAW_DESKTOP_LAUNCHER"))
     if desktop is None:
         return
     root = Path(__file__).resolve().parents[1]
