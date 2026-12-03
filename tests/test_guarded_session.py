@@ -462,6 +462,7 @@ while not Path(os.environ["TEST_STOP"]).exists():
             installed = (applications / name).read_text()
             self.assertIn('waydaw-desktop" authorize ', installed)
             self.assertNotIn("WINEPREFIX=legacy", installed)
+            self.assertNotIn("X-KDE-AliasFor=", installed)
             self.assertIn("MimeType=", installed)
             if shutil.which("desktop-file-validate"):
                 validated = subprocess.run(["desktop-file-validate", str(applications / name)], capture_output=True, text=True)
@@ -2518,7 +2519,8 @@ exit 17
         desktop.parent.mkdir(parents=True)
         original = ('[Desktop Entry]\nName=Ableton Live 12 Suite\nExec=wine original.lnk\n'
                     'Type=Application\nIcon=ableton-original\nStartupWMClass=ableton.exe\n'
-                    'Path=/original/path\nTerminal=true\n')
+                    'Path=/original/path\nTerminal=true\nStartupNotify=true\n'
+                    'X-KDE-AliasFor=old-launcher.desktop\n')
         desktop.write_text(original)
         for _ in range(2):
             result = self.run_command(executable="install-waydaw-desktop")
@@ -2527,6 +2529,10 @@ exit 17
         self.assertIn(f'Exec="{self.root}/bin/waydaw-desktop" start\n', installed)
         self.assertIn("Icon=ableton-original\n", installed)
         self.assertIn("StartupWMClass=ableton.exe\n", installed)
+        self.assertIn("StartupNotify=true\n", installed)
+        self.assertIn("X-KDE-AliasFor=com.timcis.WayDAW.desktop\n", installed)
+        self.assertEqual(installed.count("X-KDE-AliasFor="), 1)
+        self.assertTrue((desktop.parents[2] / "com.timcis.WayDAW.desktop").is_file())
         self.assertIn("Terminal=false\n", installed)
         self.assertEqual(installed.count("Exec="), 1)
         self.assertNotIn("Exec=wine", installed)

@@ -166,7 +166,10 @@ def redirect_ableton(original, command='start', field=''):
         'Path': desktop_string(root),
         'Comment': 'Ableton Live through the guarded WayDAW Proton session' if command == 'start' else 'Authorization for the running WayDAW Ableton session',
     }
-    if command == 'authorize':
+    if command == 'start':
+        # KWin can resolve the top-level WayDAW ID for launch feedback.
+        updates['X-KDE-AliasFor'] = dedicated
+    else:
         updates['StartupNotify'] = 'false'
     body = []
     for line in lines[start:end]:

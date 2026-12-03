@@ -85,7 +85,8 @@ its results in a dialog. Detailed session logs remain under
 
 If the Wine-generated **Ableton Live 12 Suite** shortcut exists, the installer
 also routes it through WayDAW while preserving its menu identity and icon.
-It saves the first original shortcut and installation record in
+KDE uses the top-level WayDAW entry for launch feedback from that shortcut.
+The installer saves the first original shortcut and installation record in
 `~/.local/state/waydaw/desktop-install.json`. Run the installer again after
 moving the checkout or if Wine regenerates its shortcut.
 The installer also manages Ableton's `ableton://authorize` browser callback and
