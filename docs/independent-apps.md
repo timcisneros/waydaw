@@ -30,6 +30,7 @@ Use Stop to cancel a launch or recover an abandoned WayDAW session.
 ```
 
 Use **Start with Bome** on the **WayDAW** entry to open Live and Bome together.
+The equivalent terminal command is `./bin/waydaw ableton start --with-bome`.
 WayDAW reuses an already-open, healthy Bome session from the same checkout.
 The configured default project is checked when starting a new Bome session.
 Run `./bin/waydaw check --with-bome` to verify the settings for a fresh launch.
@@ -77,6 +78,11 @@ busy-output reason. Quit FL Studio and open a fresh Live session on the idle,
 qualified output to use the guarded recording profile. Run
 `./bin/waydaw ableton status` to see the current result. [Recording setup and qualification](production-readiness.md)
 
+For a shared-output recording with the guarded profile, start Bome and Live
+while the qualified output is idle. Confirm that Live reports
+`recording_profile=active` at 1,024 frames and 48 kHz. Then start FL Studio on
+the same output and check Live's profile again.
+
 The optional controller relay exposes stable ALSA ports while either Live or
 Bome is open. FL Studio has its own MIDI preferences. With the Bome MIDI route
 enabled, Live uses the MIDI Through return for the Launchpad and the relay
@@ -102,8 +108,7 @@ controllers disconnected. Both apps reached Wine's unbounded X11 grab wait
 in the debugger. With the focus fix selected, Bome opened its test project,
 Live restored its disposable Set, and the Launchpad inquiry returned through
 Bome while the original grab was still held. Live saved and reopened the
-recovered Set, and both DAWs played their native test projects. Sustained
-concurrent recording remains unverified.
+recovered Set, and both DAWs played their native test projects.
 
 Bome saved a new preset in the disposable routing project and reopened it in
 the dedicated prefix. Bome's scoped supervisor recovery left Live and the
@@ -125,7 +130,14 @@ transition. A control with FL Studio closed showed a similar gap during
 calibration, and tracing placed the first deadline miss in Live’s audio
 callback. The callback took 26.3 ms against a 21.3 ms period. The hardware
 error counter stayed unchanged in that control. Sustained concurrent recording
-still requires qualification.
+still requires a completed four-hour run.
+
+A later pilot used the guarded launch order above, with FL Studio looping
+playback on the built-in output. Both reference streams stayed clean for
+175 seconds. Live saved three mono 24-bit PCM segments with two byte-identical
+overlaps and 8,584,192 frames of continuous coverage. Three Launchpad hardware
+replies passed through Bome, and Live saved all 21 expected MIDI notes. The
+audio counters stayed unchanged through native Stop, Save, and a 30-second hold.
 
 ## Rollback
 
