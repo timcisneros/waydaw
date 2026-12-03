@@ -466,6 +466,11 @@ fi
 if [[ "$startup_volume_cache" == yes ]]; then
   launch_env+=(WAYDAW_TEST_VOLUME_CACHE=on)
 fi
+if [[ "$window_driver" == x11 && "${WAYDAW_PREFIX_PREPARED:-0}" == 1 &&
+      ":${XDG_CURRENT_DESKTOP:-}:" == *:KDE:* ]] && command -v wmctrl >/dev/null && command -v xprop >/dev/null; then
+  # The optional taskbar helper runs in Live's guarded worker group.
+  python3 -B "$ROOT_DIR/config/ableton-taskbar.py" "$$" >>"$LOG_FILE" 2>&1 &
+fi
 "${launch_env[@]}" "${startup_volume_mount[@]}" "$launch_wine" "$ableton_exe" "$@" > >(tee -a "$LOG_FILE") 2>&1
 wine_status=$?
 set -e
