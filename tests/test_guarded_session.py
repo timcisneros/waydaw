@@ -1686,19 +1686,20 @@ raise SystemExit(0 if Path(os.environ["TEST_MIDI_READY"]).exists() else 1)
     def test_status_reports_busy_before_startup_publishes_ownership(self):
         runtime = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw"
         ready, release = self.home / "startup-ready", self.home / "startup-release"
-        hold = '''
-touch "$TEST_STARTUP_READY"
-while [[ ! -e "$TEST_STARTUP_RELEASE" ]]; do sleep .02; done
-'''
-        self.script(self.fake / "systemctl", hold)
         self.make_fl_studio_fixture()
-        self.script(self.fake / "wineserver", hold)
+        self.script(self.fake / "mv", '''
+if [[ "${@: -1}" == "$TEST_STARTUP_RECEIPT" ]]; then
+    touch "$TEST_STARTUP_READY"
+    while [[ ! -e "$TEST_STARTUP_RELEASE" ]]; do sleep .02; done
+fi
+exec /usr/bin/mv "$@"
+''')
         env = {"TEST_STARTUP_READY": str(ready), "TEST_STARTUP_RELEASE": str(release)}
         for command, receipt in (("start", "session.state"), ("fl-studio", "fl-studio.state")):
             with self.subTest(command=command):
                 ready.unlink(missing_ok=True)
                 release.unlink(missing_ok=True)
-                process = self.start_command(command, env=env)
+                process = self.start_command(command, env={**env, "TEST_STARTUP_RECEIPT": str(runtime / receipt)})
                 try:
                     self.wait_for(ready.exists, process)
                     self.assertFalse((runtime / receipt).exists())
@@ -1710,6 +1711,116 @@ while [[ ! -e "$TEST_STARTUP_RELEASE" ]]; do sleep .02; done
                     output, _ = process.communicate(timeout=8)
                 self.assertEqual(process.returncode, 0, output)
                 self.assertIn("session=stopped", self.run_command("status").stdout)
+
+    def test_stop_cancels_during_read_only_preflight(self):
+        self.make_fl_studio_fixture()
+        hold = '''
+touch "$TEST_STARTUP_READY"
+while [[ ! -e "$TEST_STARTUP_RELEASE" ]]; do sleep .02; done
+'''
+        self.script(self.fake / "systemctl", hold)
+        self.script(self.fake / "wineserver", hold)
+        self.script(self.fake / "python3", '''
+if [[ "$1" == */session-worker.py && "$2" == terminate ]]; then
+    /usr/bin/python3 "$@"
+    touch "$TEST_STOP_SIGNALLED"
+    exit
+fi
+exec /usr/bin/python3 "$@"
+''')
+        for command in ("start", "fl-studio"):
+            with self.subTest(command=command):
+                ready, release = self.home / f"{command}-ready", self.home / f"{command}-release"
+                signalled = self.home / f"{command}-signalled"
+                launch = self.start_command(command, env={
+                    "TEST_STARTUP_READY": str(ready), "TEST_STARTUP_RELEASE": str(release), "TEST_WINE_HOLD": "1",
+                })
+                try:
+                    self.wait_for(ready.exists, launch)
+                    self.assertIn("session=busy", self.run_command("status").stdout)
+                    stop = self.start_command("stop", env={"TEST_STOP_SIGNALLED": str(signalled)})
+                    self.wait_for(signalled.exists, stop)
+                finally:
+                    release.touch()
+                output, _ = stop.communicate(timeout=8)
+                self.assertEqual(stop.returncode, 0, output)
+                output, _ = launch.communicate(timeout=8)
+                self.assertEqual(launch.returncode, 143, output)
+                self.assertNotIn("wine:", self.event_text())
+                self.assertNotIn(":-k", self.event_text())
+                self.assertIn("session=stopped", self.run_command("status").stdout)
+
+    def test_idle_stop_leaves_independent_wine_in_the_copied_prefix(self):
+        application = subprocess.Popen([self.runner / "wine", "independent-session.exe"],
+                                       env={**self.env, "WINEPREFIX": str(self.prefix), "TEST_WINE_HOLD": "1"})
+        self.processes.append(application)
+        self.wait_for(lambda: "independent-session.exe:" in self.event_text(), application)
+        self.assertIn("session=stopped", self.run_command("status").stdout)
+        result = self.run_command("stop")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("wineserver:", self.event_text())
+        self.assertIsNone(application.poll())
+
+        runtime = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw"
+        runtime.mkdir(parents=True, exist_ok=True)
+        bridge = runtime / "bridge.state"
+        bridge.write_text(f"{os.getpid()}\n0\n")
+        result = self.run_command("stop")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertFalse(bridge.exists())
+        self.assertNotIn("wineserver:", self.event_text())
+        self.assertIsNone(application.poll())
+
+    def test_stop_waits_for_fl_studio_ownership_before_dispatch(self):
+        self.make_fl_studio_fixture()
+        publication = self.home / "publication"
+        start_check = self.home / "prefix-check"
+        stop_waiting, signalled = self.home / "stop-waiting", self.home / "stop-signalled"
+        self.env.update(TEST_PUBLICATION=str(publication), TEST_START_CHECK=str(start_check),
+                        TEST_STOP_WAITING=str(stop_waiting), TEST_STOP_SIGNALLED=str(signalled))
+        self.script(self.fake / "mv", '''
+if [[ "${@: -1}" == */fl-studio.state ]]; then
+    touch "$TEST_PUBLICATION"
+    while [[ ! -e "$TEST_PUBLICATION.release" ]]; do sleep .02; done
+fi
+exec /usr/bin/mv "$@"
+''')
+        self.script(self.fake / "wineserver", '''
+touch "$TEST_START_CHECK"
+while [[ ! -e "$TEST_START_CHECK.release" ]]; do sleep .02; done
+''')
+        self.script(self.fake / "flock", '''
+if [[ "$*" == "-w 5 7" ]]; then touch "$TEST_STOP_WAITING"; fi
+exec /usr/bin/flock "$@"
+''')
+        self.script(self.fake / "python3", '''
+if [[ "$1" == */session-worker.py && "$2" == terminate ]]; then
+    /usr/bin/python3 "$@"
+    touch "$TEST_STOP_SIGNALLED"
+    exit
+fi
+exec /usr/bin/python3 "$@"
+''')
+        launch = self.start_command("fl-studio", env={"TEST_WINE_HOLD": "1"})
+        publish = publication.with_suffix(".release")
+        release_check = start_check.with_suffix(".release")
+        try:
+            self.wait_for(publication.exists, launch)
+            stop = self.start_command("stop")
+            self.wait_for(stop_waiting.exists, stop)
+            publish.touch()
+            self.wait_for(signalled.exists, stop)
+        finally:
+            publish.touch()
+            release_check.touch()
+        output, _ = stop.communicate(timeout=8)
+        self.assertEqual(stop.returncode, 0, output)
+        self.assertRegex(output, r"session_log=.*-FL-[^/]+/session\.log")
+        output, _ = launch.communicate(timeout=8)
+        self.assertEqual(launch.returncode, 143, output)
+        self.assertNotIn("wine:", self.event_text())
+        self.assertNotIn(":-k", self.event_text())
+        self.assertIn("session=stopped", self.run_command("status").stdout)
 
     def test_crashed_supervisor_blocks_start_until_explicit_recovery(self):
         process = self.launch(TEST_WINE_HOLD="1")

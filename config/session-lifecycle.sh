@@ -28,6 +28,19 @@ waydaw_idle_session_status() {
   printf '%s\n' "$status"
 }
 
+waydaw_hold_publication_lock() {
+  local lock="$1/session-publication.lock"
+  # A Stop dispatched from waydaw to fl-studio inherits the same descriptor.
+  if [[ ! /proc/$$/fd/7 -ef "$lock" ]]; then
+    exec 7>"$lock" || return 1
+  fi
+  if [[ "$2" == 0 ]]; then flock -n 7; else flock -w "$2" 7; fi
+}
+
+waydaw_session_in_preflight() {
+  [[ -n "$1" && -f "$1/preflight" && ! -L "$1/preflight" ]]
+}
+
 waydaw_process_start() {
   local stat
   [[ "$1" =~ ^[0-9]+$ && -r "/proc/$1/stat" ]] || return 1

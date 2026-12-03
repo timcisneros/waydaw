@@ -286,17 +286,18 @@ does not disable.
 ./bin/waydaw stop
 ```
 
-During startup or cleanup, `status` reports `session=busy` when the shared
-lock is held and there is no session record to report. Retry Status after
-the transition. If WayDAW cannot inspect the lock, it reports `session=unknown`.
+During preflight or a lock handoff, `status` reports `session=busy`. If
+WayDAW cannot inspect the lock, it reports `session=unknown`.
 
 `stop` is emergency recovery: it terminates the copied-prefix Wine session,
 so unsaved work may be lost. Prefer saving and closing Ableton normally.
-Stop validates the supervisor PID and birth time before signalling it.
-Without a supervisor, it waits up to five seconds for pending worker setup to
-release the same lock before recovering the copied prefix through its matching
-wineserver. A lock timeout preserves the recovery record. It terminates recorded launcher groups
-first, preventing a delayed wrapper from starting Wine after a successful Stop.
+Stop waits for startup to publish ownership and validates the supervisor PID
+and birth time before signalling it. It cancels read-only preflight without
+shutting down Wine. With no session or recovery record, Stop leaves Wine alone.
+After a supervisor crash, it waits up to five seconds for pending worker setup
+to release the lock before recovering the recorded session. A lock timeout
+preserves the recovery record. Stop terminates recorded launcher groups first,
+preventing a delayed wrapper from starting Wine after a successful Stop.
 It never kills by a process-name regex. Stop waits up to 45 seconds for cleanup
 of the session it targeted.
 

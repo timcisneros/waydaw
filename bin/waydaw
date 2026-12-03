@@ -167,6 +167,10 @@ case "$command" in
     exit 0 ;;
   status)
     if active_session; then
+      if [[ "${session[4]:-}" == */session.log ]] && waydaw_session_in_preflight "${session[4]%/*}"; then
+        printf 'session=busy\n'
+        exit 0
+      fi
       session_health=running
       relay_failed=0
       bome_exit="$(waydaw_bome_status_code "${session[4]:-}" "$bome_file")"
@@ -224,7 +228,14 @@ case "$command" in
       printf 'would_stop_prefix=%s\n' "$prefix"
       exit 0
     fi
+    [[ -d "$runtime_dir" ]] || exit 0
+    umask 077
+    waydaw_hold_publication_lock "$runtime_dir" 5 || fail 'Session ownership was not published after 5 seconds; retry Stop.'
+    if [[ -e "$runtime_dir/fl-studio.state" ]]; then
+      exec "$ROOT_DIR/bin/fl-studio" stop
+    fi
     if active_session; then
+      exec 7>&-
       require_recorded_scope
       legacy_completion="$runtime_dir/session-${session[0]}-${session[1]}.result"
       completion_file="$legacy_completion"
@@ -243,8 +254,7 @@ case "$command" in
       [[ -f "$completion_file" ]] || fail 'Supervisor stopped without a cleanup result; inspect the session log.'
       [[ "$(cat "$completion_file")" == 0 ]] || fail 'Session cleanup failed; inspect the session log and retry Stop.'
     else
-      umask 077
-      mkdir -p "$runtime_dir"
+      exec 7>&-
       exec 9>"$lock_file"
       require_session_scope
       # A worker may still hold the inherited lock while publishing ownership
@@ -252,16 +262,23 @@ case "$command" in
       flock -w 5 9 || fail 'Session is still starting or stopping after 5 seconds; retry shortly.'
       [[ ! -e "$runtime_dir/fl-studio.state" ]] || fail 'FL Studio owns the recovery state. Run waydaw stop again.'
       require_session_scope
-      # Keep a recovery marker even if an unsupervised-session cleanup fails.
-      [[ -e "$state_file" ]] || write_session 0 0
+      waydaw_ableton_recovery_pending "$runtime_dir" || exit 0
       recovery_result=0
+      prefix_recorded=0
+      recovery_directory=
       # Cancel every launcher before touching Wine or the KWin controller.
-      if read_session && [[ -n "${session[4]:-}" ]]; then
-        waydaw_cancel_authorization "${session[4]%/*}" || recovery_result=1
+      if read_session; then
+        prefix_recorded=1
+        if [[ "${session[4]:-}" == */session.log ]]; then
+          recovery_directory="${session[4]%/*}"
+          waydaw_cancel_authorization "$recovery_directory" || recovery_result=1
+        fi
       fi
       if has_recording_settings; then recording_settings demote || recovery_result=1; fi
       stop_workers || recovery_result=1
-      "$ROOT_DIR/bin/ableton-proton-cleanup" || recovery_result=1
+      if [[ "$prefix_recorded" == 1 ]] && ! waydaw_session_in_preflight "$recovery_directory"; then
+        "$ROOT_DIR/bin/ableton-proton-cleanup" || recovery_result=1
+      fi
       if has_recording_settings; then recording_settings restore || recovery_result=1; fi
       [[ "$recovery_result" == 0 ]] || fail 'Session cleanup failed; recovery required. Retry Stop after resolving the logged error.'
       rm -f "$state_file"
@@ -278,6 +295,7 @@ if [[ "$inspect" == 1 ]]; then
 fi
 umask 077
 mkdir -p "$runtime_dir"
+waydaw_hold_publication_lock "$runtime_dir" 0 || fail 'A guarded WayDAW session is already starting, running, or stopping.'
 exec 9>"$lock_file"
 if ! flock -n 9; then
   if [[ -f "$runtime_dir/fl-studio.state" ]]; then
@@ -288,13 +306,13 @@ fi
 if [[ -e "$runtime_dir/fl-studio.state" ]] || waydaw_ableton_recovery_pending "$runtime_dir"; then
   fail 'Session recovery required; run waydaw stop with the recorded checkout and prefix before starting again.'
 fi
-preflight "$@"
 log_root="${XDG_STATE_HOME:-$HOME/.local/state}/waydaw/logs"
 mkdir -p "$log_root"
 log_dir="$(mktemp -d "$log_root/$(date +%Y%m%d-%H%M%S)-XXXXXX")"
+touch "$log_dir/preflight"
 waydaw_hold_cleanup_lock "$log_dir"
 printf 'session_log=%s/session.log\n' "$log_dir"
-exec > >(tee --output-error=warn-nopipe -a "$log_dir/session.log" 9>&- 8>&-) 2>&1
+exec > >(tee --output-error=warn-nopipe -a "$log_dir/session.log" 9>&- 8>&- 7>&-) 2>&1
 birth_time="$(waydaw_process_start "$$")"
 completion_file="$log_dir/cleanup.result"
 cancelled="$log_dir/cancelled"
@@ -322,7 +340,9 @@ cleanup() {
   for pid in "${worker_pids[@]}"; do
     if ! waydaw_process_start "$pid" >/dev/null; then wait "$pid" || true; fi
   done
-  "$ROOT_DIR/bin/ableton-proton-cleanup" 9>&- 8>&- || cleanup_result=$?
+  if ! waydaw_session_in_preflight "$log_dir"; then
+    "$ROOT_DIR/bin/ableton-proton-cleanup" 9>&- 8>&- 7>&- || cleanup_result=$?
+  fi
   if has_recording_settings; then recording_settings restore || cleanup_result=1; fi
   if [[ "$cleanup_result" == 0 ]]; then
     rm -f "$state_file"
@@ -346,6 +366,9 @@ mkdir "$log_dir/authorization"
 # shellcheck disable=SC2034
 authorization_pid=""
 write_session "$$" "$birth_time" "$log_dir/session.log"
+exec 7>&-
+preflight "$@"
+rm -f -- "$log_dir/preflight"
 
 launch_worker() {
   local name="$1"

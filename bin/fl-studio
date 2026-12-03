@@ -32,7 +32,7 @@ clear_session() {
   # before the ownership record was published.
   touch "$directory/cancelled" || return 1
   waydaw_stop_worker "$directory/fl-studio-worker.state" fl-studio || return 1
-  if ! timeout --kill-after=1 5 "$server" -w 9>&- 8>&-; then
+  if ! waydaw_session_in_preflight "$directory" && ! timeout --kill-after=1 5 "$server" -w 9>&- 8>&-; then
     printf 'Stopping background Wine processes in %s\n' "$WINEPREFIX"
     timeout --kill-after=1 5 "$server" -k 9>&- 8>&- || true
     timeout --kill-after=1 10 "$server" -w 9>&- 8>&- || return 1
@@ -42,6 +42,10 @@ clear_session() {
 
 if [[ "${1:-}" == status && $# == 1 ]]; then
   if read_session && active_session; then
+    if waydaw_session_in_preflight "${session[5]}"; then
+      printf 'session=busy\n'
+      exit 0
+    fi
     printf 'session=running\napp=fl-studio\npid=%s\nprefix=%s\ncheckout=%s\nsession_log=%s/session.log\n' \
       "${session[0]}" "${session[2]}" "${session[3]}" "${session[5]}"
   elif [[ -e "$receipt" ]]; then
@@ -59,8 +63,14 @@ if [[ "${1:-}" == stop ]]; then
     exit 0
   fi
   [[ $# == 1 ]] || fail 'Usage: waydaw stop [--dry-run]'
-  [[ -e "$receipt" ]] || exit 0
-  read_session || fail 'Invalid FL Studio session record; recovery required.'
+  [[ -d "$runtime_dir" ]] || exit 0
+  umask 077
+  waydaw_hold_publication_lock "$runtime_dir" 5 || fail 'Session ownership was not published after 5 seconds; retry Stop.'
+  if ! read_session; then
+    [[ -e "$receipt" ]] || exit 0
+    fail 'Invalid FL Studio session record; recovery required.'
+  fi
+  exec 7>&-
   [[ "${session[3]}" == "$ROOT_DIR" ]] || fail "Use the FL Studio session's checkout to stop it: ${session[3]}"
   if active_session; then
     printf 'session_log=%s/session.log\n' "${session[5]}"
@@ -132,6 +142,7 @@ executable="$prefix/drive_c/Program Files/Image-Line/FL Studio 2026/FL64.exe"
 
 umask 077
 mkdir -p "$runtime_dir"
+waydaw_hold_publication_lock "$runtime_dir" 0 || fail 'Close the running WayDAW session before opening FL Studio.'
 exec 9>"$lock"
 flock -n 9 || fail 'Close the running WayDAW session before opening FL Studio.'
 if [[ -e "$receipt" ]] || waydaw_ableton_recovery_pending "$runtime_dir"; then
@@ -146,15 +157,12 @@ fi
 if [[ -f "$config_dir/fl-studio-disable-wine-bluetooth" ]]; then
   WINEDLLOVERRIDES+=';winebth.sys=d'
 fi
-# An independently launched instance may still own the isolated prefix.
-timeout --kill-after=1 5 "$wineserver" -w 9>&- || fail 'Close applications in the FL Studio prefix before retrying.'
-printf 'fl_studio_executable=%s\nfl_studio_prefix=%s\nwine_version=%s\n' "$executable" "$prefix" "$version"
-
 mkdir -p -- "$log_root"
 log_dir="$(mktemp -d "$log_root/$(date +%Y%m%d-%H%M%S)-FL-XXXXXX")"
+touch "$log_dir/preflight"
 waydaw_hold_cleanup_lock "$log_dir"
 printf 'session_log=%s/session.log\n' "$log_dir"
-exec > >(tee --output-error=warn-nopipe -a "$log_dir/session.log" 9>&- 8>&-) 2>&1
+exec > >(tee --output-error=warn-nopipe -a "$log_dir/session.log" 9>&- 8>&- 7>&-) 2>&1
 birth="$(waydaw_process_start "$$")"
 completion="$log_dir/cleanup.result"
 worker_state="$log_dir/fl-studio-worker.state"
@@ -182,6 +190,12 @@ trap 'waydaw_exit_on_signal 141' PIPE
 temporary="$(mktemp "$runtime_dir/.fl-studio-XXXXXX")"
 printf '%s\n' "$$" "$birth" "$prefix" "$ROOT_DIR" "$wineserver" "$log_dir" > "$temporary"
 mv -- "$temporary" "$receipt"
+exec 7>&-
+
+# An independently launched instance may still own the isolated prefix.
+timeout --kill-after=1 5 "$wineserver" -w 9>&- 8>&- || fail 'Close applications in the FL Studio prefix before retrying.'
+rm -f -- "$log_dir/preflight"
+printf 'fl_studio_executable=%s\nfl_studio_prefix=%s\nwine_version=%s\n' "$executable" "$prefix" "$version"
 
 observe=1
 [[ ! -e "$plain_startup" ]] || observe=0
