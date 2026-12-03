@@ -71,7 +71,7 @@ patch -d "$work/source" -Np1 < "$here/$module_patch" >> "$work/patches.log"
   CFLAGS='-march=x86-64 -msse3 -mfpmath=sse -O3' "$work/source/configure" \
     --enable-win64 --without-oss --disable-winemenubuilder --disable-tests \
     --without-wayland --without-cups --without-unwind "${build_options[@]}" \
-    > "$work/configure.log" 2>&1
+    > "$work/configure.log" 2>&1 || { tail -n 45 "$work/configure.log" >&2; exit 1; }
   if [[ "$module_patch" == x11-focus-grab.patch ]]; then
     for feature in LIBXFIXES LIBXI LIBXRANDR LIBVULKAN; do
       if ! grep -q "^#define SONAME_$feature " include/config.h; then
@@ -80,7 +80,7 @@ patch -d "$work/source" -Np1 < "$here/$module_patch" >> "$work/patches.log"
       fi
     done
   fi
-  make -j6 "$module" > "$work/build.log" 2>&1
+  make -j6 "$module" > "$work/build.log" 2>&1 || { tail -n 65 "$work/build.log" >&2; exit 1; }
 )
 install -D -m 755 "$work/build/$module" "$work/cache/$library"
 if (( ! compile_only )); then
