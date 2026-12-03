@@ -16,8 +16,9 @@ import sys
 import tempfile
 
 root, mode = sys.argv[1:]
-applications = Path(os.environ.get('XDG_DATA_HOME', str(Path.home() / '.local/share'))) / 'applications'
-state = Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state'))) / 'waydaw/desktop-install.json'
+home = Path.home()
+applications = Path(os.environ.get('XDG_DATA_HOME') or home / '.local/share') / 'applications'
+state = Path(os.environ.get('XDG_STATE_HOME') or home / '.local/state') / 'waydaw/desktop-install.json'
 dedicated = 'com.timcis.WayDAW.desktop'
 ableton = 'wine/Programs/Ableton Live 12 Suite.desktop'
 authorization = 'com.timcis.WayDAW.Authorization.desktop'

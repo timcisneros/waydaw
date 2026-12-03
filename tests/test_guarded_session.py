@@ -2299,6 +2299,24 @@ exit 99
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertFalse(desktop.exists())
 
+    def test_desktop_install_uses_home_defaults_for_empty_xdg_paths(self):
+        env = {**self.env, "XDG_DATA_HOME": "", "XDG_STATE_HOME": ""}
+        installer = self.root / "bin/install-waydaw-desktop"
+        installed = subprocess.run([installer], env=env, cwd=self.root, capture_output=True, text=True, timeout=8)
+        self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
+        applications = self.home / ".local/share/applications"
+        receipt = self.home / ".local/state/waydaw/desktop-install.json"
+        desktop = applications / "com.timcis.WayDAW.desktop"
+        self.assertTrue(desktop.is_file())
+        self.assertFalse((self.root / "applications").exists())
+        self.assertFalse((self.root / "waydaw").exists())
+        select_launcher = runpy.run_path(str(self.root / "config/ableton-taskbar.py"))["installed_launcher"]
+        self.assertEqual(select_launcher(applications, receipt, "waydaw"), desktop)
+        removed = subprocess.run([installer, "--uninstall"], env=env, cwd=self.root,
+                                 capture_output=True, text=True, timeout=8)
+        self.assertEqual(removed.returncode, 0, removed.stdout + removed.stderr)
+        self.assertFalse(desktop.exists())
+
     def test_desktop_frontend_logs_preflight_failure_and_preserves_status(self):
         self.script(self.fake / "kdialog", 'printf "dialog:%s\\n" "$*" >> "$TEST_EVENTS"')
         result = self.run_command("start", executable="waydaw-desktop", env={"TEST_PIPEWIRE_FAIL": "1"})
