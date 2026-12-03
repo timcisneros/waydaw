@@ -276,6 +276,10 @@ def reconnect_input(selected, bome, project):
     return [("connect", source, bome["inputs"][0])]
 
 
+def known_live_sources(selected):
+    return dict.fromkeys((selected["launchpad"], selected.get("launchpad_input"), selected["bus"]))
+
+
 def changes(selected, links, mode, clear=False, bome_outputs=()):
     input_key = "launchpad_input" if "launchpad_input" in selected else "launchpad"
     required = {"ableton"} if clear else {"ableton", input_key}
@@ -284,7 +288,7 @@ def changes(selected, links, mode, clear=False, bome_outputs=()):
     missing = [name for name in sorted(required) if selected[name] is None]
     if missing:
         raise RoutingError("Required MIDI ports not found: " + ", ".join(missing))
-    sources = dict.fromkeys((selected["launchpad"], selected[input_key], selected["bus"]))
+    sources = known_live_sources(selected)
     if clear:
         return [("disconnect", src, selected["ableton"]) for src in sources
                 if src is not None and (src, selected["ableton"]) in links]
@@ -360,19 +364,29 @@ def main(argv=None):
                 raise RoutingError("Session changed before MIDI routing")
             if bome is not None and guarded_application(root, runtime, "bome") != bome:
                 raise RoutingError("Bome session changed before MIDI routing")
-            current_ports, _ = snapshot()
-            if select_session_ports(current_ports, app, runtime, clear=clear) != selected:
+            current_ports, current_links = snapshot()
+            if clear and (src, dst) not in current_links:
+                continue
+            current = select_session_ports(current_ports, app, runtime, clear=clear)
+            if clear:
+                # Check this link's endpoints. Loss of a different source
+                # leaves verified disconnections in the original plan valid.
+                if (dst != current["ableton"] or src not in known_live_sources(current)
+                        or any(ports[address] != current_ports[address] for address in (src, dst))):
+                    continue
+            elif current != selected:
                 raise RoutingError("MIDI ports changed before routing")
             if bome is not None and bome_ports(current_ports, bome) != bome_addresses:
                 raise RoutingError("Bome ports changed before routing")
             command = ["aconnect"] + (["-d"] if action == "disconnect" else []) + [src, dst]
             result = subprocess.run(command, capture_output=True, text=True, timeout=5)
             if result.returncode:
-                _, current = snapshot()
-                if ((src, dst) in current) != (action == "connect"):
+                _, current_links = snapshot()
+                if ((src, dst) in current_links) != (action == "connect"):
                     raise RoutingError(f"Could not {action} MIDI route {src} -> {dst}")
         current_ports, actual = snapshot()
-        if select_session_ports(current_ports, app, runtime, clear=clear) != selected:
+        current = select_session_ports(current_ports, app, runtime, clear=clear)
+        if not clear and current != selected:
             raise RoutingError("MIDI ports changed while routing")
         if guarded_application(root, runtime) != app:
             raise RoutingError("Session changed while routing")
@@ -382,8 +396,9 @@ def main(argv=None):
         if any(((src, dst) in actual) != (action == "connect") for action, src, dst in plan):
             raise RoutingError("MIDI routing did not reach the requested state")
         report["applied"] = True
+        report["ports"] = current
         report["connections"] = sorted(actual)
-        report["bome_project"] = project_connections(selected, bome_addresses, actual)
+        report["bome_project"] = project_connections(current, bome_addresses, actual)
         report["ready"] = (not clear and not changes(selected, actual, args.mode, bome_outputs=outputs)
                            and (args.mode == "direct" or all(report["bome_project"].values())))
         if not clear and not report["ready"]:

@@ -375,6 +375,51 @@ class MidiCommandTests(unittest.TestCase):
                 midi.main(["route", "--apply"])
             run.assert_not_called()
 
+    def test_clear_continues_when_the_relay_changes_during_cleanup(self):
+        original_ports, _ = midi.parse_ports(INVENTORY + """client 132: 'WayDAW Controllers' [type=user,pid=5011]
+    0 'WayDAW Launchpad S'
+""")
+        runtime = Path(os.environ["XDG_RUNTIME_DIR"]) / "waydaw"
+        runtime.mkdir()
+        (runtime / "controller-relay.state").write_text("5010\n10\nprocess-group-v1\n")
+        physical = ("20:0", "129:0")
+        relay = ("132:0", "129:0")
+        bus = ("14:0", "129:0")
+        unrelated = ("14:0", "128:0")
+
+        for disappears in (True, False):
+            with self.subTest(disappears=disappears):
+                ports = dict(original_ports)
+                links = {physical, relay, bus, unrelated}
+
+                def disconnect(command, **_):
+                    self.assertEqual(command[:2], ["aconnect", "-d"])
+                    connection = tuple(command[2:])
+                    links.remove(connection)
+                    if connection == physical:
+                        if disappears:
+                            ports.pop(relay[0])
+                            links.remove(relay)
+                        else:
+                            # A replacement reuses the address and port name.
+                            ports[relay[0]] = {**ports[relay[0]], "pid": 5012}
+                    return Mock(returncode=0)
+
+                with patch.object(midi, "snapshot", side_effect=lambda: (dict(ports), set(links))), \
+                     patch.object(midi, "guarded_application", return_value=self.app), \
+                     patch.object(midi, "process", return_value=(10, 5010)), \
+                     patch.object(midi.subprocess, "run", side_effect=disconnect) as run, \
+                     patch("builtins.print"):
+                    args = ["clear", "--mode", "direct", "--apply"]
+                    if disappears:
+                        self.assertEqual(midi.main(args), 0)
+                    else:
+                        with self.assertRaisesRegex(midi.RoutingError, "did not reach the requested state"):
+                            midi.main(args)
+                    self.assertEqual([call.args[0] for call in run.call_args_list],
+                                     [["aconnect", "-d", *physical], ["aconnect", "-d", *bus]])
+                self.assertEqual(links, {unrelated} if disappears else {unrelated, relay})
+
     def test_inspect_accepts_ableton_only_session_and_uses_runtime_fallback(self):
         ports, links = midi.parse_ports(INVENTORY)
         with tempfile.TemporaryDirectory() as state, \
