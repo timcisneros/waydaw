@@ -186,6 +186,9 @@ They refuse a stale, cancelled, foreign-prefix, or unowned session. Hardware
 absence is tolerated when clearing routes. Commands never load kernel modules
 or start Wine.
 
+After Bome closes, you can still inspect the running Live session and switch to
+direct input. Checking or applying the translated route requires a running Bome.
+
 A passing ALSA check proves subscriptions and excludes the known bypasses. It
 does not prove Bome processed a message, Ableton recorded it, or notes remained
 balanced. Compare physical and forwarded note-on/off events, record a MIDI

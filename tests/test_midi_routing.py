@@ -1,4 +1,5 @@
 """MIDI discovery and ownership tests; no host ALSA ports are changed."""
+from functools import partial
 import importlib.util
 import json
 import os
@@ -150,7 +151,7 @@ class MidiOwnershipTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         base = Path(self.temp.name)
-        self.root, self.runtime, self.proc = base / "checkout", base / "runtime", base / "proc"
+        self.root, self.runtime, self.proc = base / "checkout", base / "waydaw", base / "proc"
         for path in (self.root, self.runtime, self.proc):
             path.mkdir()
         self.prefix = base / "prefix"
@@ -177,6 +178,52 @@ class MidiOwnershipTests(unittest.TestCase):
     def test_matching_guarded_application(self):
         result = midi.guarded_application(self.root, self.runtime, proc_root=self.proc)
         self.assertEqual((result["pid"], result["birth"]), (4200, 120))
+
+    def test_inspection_and_direct_routing_work_after_bome_quits(self):
+        receipt = self.runtime / "bome.state"
+        receipt.write_text("4120\n130\nprocess-group-v1\nwaiting\n")
+        (Path(self.session[4]).parent / "bome.result").write_text("0\n")
+        self.add_process(4120, 130, 4120, ["python3", str(self.root / "config/session-worker.py"),
+                                        "run", str(receipt)])
+        ports, _ = midi.parse_ports(INVENTORY)
+        del ports["128:0"]
+        direct = ("20:0", "129:0")
+        translated = ("14:0", "129:0")
+        links = {translated}
+
+        def apply(command, **_):
+            if command[1] == "-d":
+                links.remove(tuple(command[2:]))
+            else:
+                links.add(tuple(command[1:]))
+            return Mock(returncode=0)
+
+        with patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.runtime.parent),
+                        WAYDAW_LAUNCHPAD_PORT="", WAYDAW_MIDI_BUS_PORT=""), \
+             patch.object(midi, "__file__", str(self.root / "config/midi-routing.py")), \
+             patch.object(midi, "guarded_application", wraps=partial(midi.guarded_application, proc_root=self.proc)), \
+             patch.object(midi, "bome_ports", wraps=partial(midi.bome_ports, proc_root=self.proc)), \
+             patch.object(midi, "snapshot", side_effect=lambda: (ports, set(links))), \
+             patch.object(midi.subprocess, "run", side_effect=apply) as run, \
+             patch("builtins.print") as output:
+            self.assertEqual(midi.main(["inspect"]), 0)
+            self.assertEqual(json.loads(output.call_args.args[0])["bome_output_ports"], [])
+            for command in (["check"], ["route", "--reconnect", "--apply"]):
+                with self.assertRaisesRegex(midi.RoutingError, "Bome has stopped"):
+                    midi.main(command)
+            run.assert_not_called()
+            self.assertEqual(midi.main(["route", "--mode", "direct", "--apply"]), 0)
+            self.assertEqual([call.args[0] for call in run.call_args_list],
+                             [["aconnect", *direct], ["aconnect", "-d", *translated]])
+        self.assertEqual(links, {direct})
+
+    def test_finished_bome_receipt_still_requires_the_original_worker(self):
+        receipt = self.runtime / "bome.state"
+        receipt.write_text("4120\n130\nprocess-group-v1\nwaiting\n")
+        self.add_process(4120, 131, 4120, ["python3", str(self.root / "config/session-worker.py"),
+                                        "run", str(receipt)])
+        with self.assertRaisesRegex(midi.RoutingError, "Application worker identity changed"):
+            midi.guarded_application(self.root, self.runtime, "bome", proc_root=self.proc)
 
     def test_reused_supervisor_is_rejected(self):
         self.session[1] = "999"

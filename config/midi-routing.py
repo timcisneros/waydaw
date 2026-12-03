@@ -63,8 +63,10 @@ def process(pid, proc_root):
 def guarded_application(root, runtime, role="ableton", proc_root=Path("/proc")):
     session_path, receipt = runtime / "session.state", runtime / f"{role}.state"
     session, owner = session_path.read_text().splitlines(), receipt.read_text().splitlines()
+    # Bome's worker keeps its ownership record until the Live session closes.
+    bome_stopped = role == "bome" and len(owner) == 4 and owner[3] == "waiting"
     if (len(session) != 5 or session[3] != str(root.resolve())
-            or len(owner) != 3 or owner[2] != "process-group-v1"):
+            or (len(owner) != 3 and not bome_stopped) or owner[2] != "process-group-v1"):
         raise RoutingError("Guarded-session ownership does not match this checkout")
     prefix = Path(session[2])
     if not prefix.is_absolute() or str(prefix.resolve()) != str(prefix):
@@ -103,11 +105,14 @@ def guarded_application(root, runtime, role="ableton", proc_root=Path("/proc")):
                 matches.append((pid, identity[0]))
         except (OSError, ValueError, IndexError):
             continue
-    if len(matches) != 1:
+    if bome_stopped and matches:
+        raise RoutingError("Bome still has a running application after its worker finished")
+    if not bome_stopped and len(matches) != 1:
         raise RoutingError(f"Expected one running guarded {role} application")
     if (session_path.read_text().splitlines() != session or receipt.read_text().splitlines() != owner):
         raise RoutingError("Guarded session changed during discovery")
-    return {"pid": matches[0][0], "birth": matches[0][1], "session": session, "owner": owner}
+    pid, birth = (None, None) if bome_stopped else matches[0]
+    return {"pid": pid, "birth": birth, "session": session, "owner": owner}
 
 
 def choose(label, candidates, override=None, *, skip_ambiguous=False):
@@ -344,6 +349,8 @@ def main(argv=None):
     needs_bome = args.command in {"check", "route"} and args.mode == "bome"
     if not clear and (needs_bome or (runtime / "bome.state").exists()):
         bome = guarded_application(root, runtime, "bome")
+        if needs_bome and bome["pid"] is None:
+            raise RoutingError("Bome has stopped in this WayDAW session")
         bome_addresses = bome_ports(ports, bome)
     outputs = bome_addresses["outputs"]
     project = project_connections(selected, bome_addresses, links)
