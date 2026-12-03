@@ -114,19 +114,17 @@ location, `C:\Program Files\Image-Line\FL Studio 2026\FL64.exe`. Use Wine
 
 ```sh
 ./bin/install-waydaw-desktop --install-fl-studio
-./bin/waydaw fl-studio
+./bin/waydaw fl-studio start
 ```
 
-KDE lists **FL Studio (WayDAW)**. The FL Studio and Ableton launchers share the
-WayDAW session lock. Close one normally before starting the other. FL Studio
-uses its own Wine settings and the desktop audio stack. Stop can cancel its
-launch while the Wine version check is running. The Ableton recording profile
-and controller routes apply to Ableton sessions.
+KDE lists **FL Studio (WayDAW)**. FL Studio can run alongside Ableton Live and
+Bome. FL Studio uses its own Wine settings and the desktop audio stack. For
+concurrent recording with Live's guarded profile, use the
+[tested shared-output launch order](docs/independent-apps.md#shared-audio-and-midi).
 
-`./bin/waydaw status` identifies an open FL Studio session. Save your work and
-close FL Studio normally. If its launcher was interrupted, use
-`./bin/waydaw stop` from the same checkout to recover the session. Both
-launchers wait for recovery before opening another DAW.
+Use `./bin/waydaw fl-studio status` to inspect the FL Studio session. Save your
+work and close FL Studio normally. Use `./bin/waydaw fl-studio stop` from the
+same checkout to cancel its launch or recover its session after an interruption.
 
 On the verified Fedora setup, FL Studio's MIDI settings leave the
 `PipeWire-System` and `PipeWire-RT-Event` inputs disabled and turn off

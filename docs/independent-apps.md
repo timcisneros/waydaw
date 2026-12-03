@@ -129,8 +129,7 @@ pilot, the return stream contained 1,024 silent frames during the Record
 transition. A control with FL Studio closed showed a similar gap during
 calibration, and tracing placed the first deadline miss in Live’s audio
 callback. The callback took 26.3 ms against a 21.3 ms period. The hardware
-error counter stayed unchanged in that control. Sustained concurrent recording
-still requires a completed four-hour run.
+error counter stayed unchanged in that control.
 
 A later pilot used the guarded launch order above, with FL Studio looping
 playback on the built-in output. Both reference streams stayed clean for
@@ -138,6 +137,27 @@ playback on the built-in output. Both reference streams stayed clean for
 overlaps and 8,584,192 frames of continuous coverage. Three Launchpad hardware
 replies passed through Bome, and Live saved all 21 expected MIDI notes. The
 audio counters stayed unchanged through native Stop, Save, and a 30-second hold.
+
+### Four-hour concurrent qualification
+
+On December 3, 2026, Bome and Live started while the built-in output was idle.
+FL Studio then looped playback on the same physical output. The hardware
+output was muted during the generated-audio test. Live used its guarded
+profile at 1,024 frames and 48 kHz with 1,024 frames of ALSA headroom and
+15 protected audio threads. All 527 shared-output checks found both DAWs
+on the same physical device.
+
+Both reference streams logged 14,425 consecutive clean seconds. Live saved
+692,575,232 frames of mono 24-bit PCM covering 4 hours and 28.65 seconds.
+All 17 handoff overlaps matched byte for byte. Bome delivered all 241 expected
+Launchpad hardware replies, and Live saved all 1,687 expected MIDI notes in
+order.
+
+Native Stop, Save, and the 30-second post-Save hold passed with unchanged
+audio error counters. Cleanup restored the original device headroom,
+released the temporary recording settings, and closed all three sessions.
+The qualification applies to the tested Fedora/KDE setup and guarded launch
+order above.
 
 ## Rollback
 
