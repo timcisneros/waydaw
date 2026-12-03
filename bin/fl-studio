@@ -80,5 +80,6 @@ app_launch() {
 
 app_wait_ready() { :; }
 app_status_ready() { :; }
+app_running_status() { printf 'session=running\n'; }
 
 source "$ROOT_DIR/config/prefix-app-session.sh"

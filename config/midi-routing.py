@@ -188,10 +188,25 @@ def launch_control_route(ports, app):
     return {"owner": [app["pid"], app["birth"]], "destination": destination, **source}
 
 
-def maintain_launch_control(root, runtime, prior):
+def launch_control_relay_route(ports, app, runtime):
+    destination = ableton_input(ports, app["pid"])
+    source = session_relay_port(ports, app, runtime, "Launch Control XL")
+    if destination is None or source is None:
+        return None
+    return {"owner": [app["pid"], app["birth"]], "destination": destination,
+            "address": source["address"],
+            "generation": [source["pid"], process(source["pid"], Path("/proc"))[0]]}
+
+
+def maintain_launch_control(root, runtime, prior, *, relay=False):
+    def discover(ports, app):
+        if relay:
+            return launch_control_relay_route(ports, app, runtime)
+        return launch_control_route(ports, app)
+
     app = guarded_application(root, runtime)
     ports, links = snapshot()
-    route = launch_control_route(ports, app)
+    route = discover(ports, app)
     if route is None:
         if (prior is not None and prior["route"]["owner"] == [app["pid"], app["birth"]]
                 and prior["route"]["destination"] == ableton_input(ports, app["pid"])):
@@ -202,17 +217,23 @@ def maintain_launch_control(root, runtime, prior):
     receipt = {"route": route, "disconnected": False}
     if (source, destination) in links:
         return "ready", receipt
-    if prior is None or not prior["disconnected"]:
+    if prior is None:
+        return "waiting", prior
+    original = prior["route"].copy()
+    replaced = relay and original.get("generation") != route["generation"]
+    if not prior["disconnected"] and not replaced:
         return "waiting", prior
     # Wine associates the input with the original ALSA sender address.
-    if prior["route"] != route:
+    if relay:
+        original["generation"] = route["generation"]
+    if original != route:
         return "restart_required", prior
     current, _ = snapshot()
-    if guarded_application(root, runtime) != app or launch_control_route(current, app) != route:
+    if guarded_application(root, runtime) != app or discover(current, app) != route:
         raise RoutingError("Launch Control XL or Live changed before reconnect")
     subprocess.run(["aconnect", source, destination], check=False, capture_output=True, timeout=2)
     current, links = snapshot()
-    if (guarded_application(root, runtime) != app or launch_control_route(current, app) != route
+    if (guarded_application(root, runtime) != app or discover(current, app) != route
             or (source, destination) not in links):
         raise RoutingError("Launch Control XL reconnect could not be verified")
     return "restored", receipt
@@ -237,7 +258,7 @@ def bome_ports(ports, application, proc_root=Path("/proc")):
     return {name: sorted(addresses) for name, addresses in result.items()}
 
 
-def session_relay_input(ports, app, runtime):
+def session_relay_port(ports, app, runtime, device):
     directory = Path(app["session"][4]).parent if "session" in app else None
     shared = directory / "controllers.owner" if directory is not None else None
     if shared is not None and shared.exists():
@@ -267,17 +288,17 @@ def session_relay_input(ports, app, runtime):
     if process(group, Path("/proc")) != (birth, group):
         raise RoutingError("The controller relay owner changed")
     inputs = [port for port in ports.values() if port["client_name"] == "WayDAW Controllers"
-              and port["name"] == "WayDAW Launchpad S" and port["pid"]]
+              and port["name"] == f"WayDAW {device}" and port["pid"]]
     owned = [port for port in inputs if process(port["pid"], Path("/proc"))[1] == group]
     if len(owned) != 1:
-        raise RoutingError("Expected one session-owned Launchpad relay port")
-    return owned[0]["address"]
+        raise RoutingError(f"Expected one session-owned {device} relay port")
+    return owned[0]
 
 
 def select_session_ports(ports, app, runtime, *, clear=False):
     selected = select_ports(ports, app["pid"], os.environ, clear=clear)
     try:
-        relay_input = session_relay_input(ports, app, runtime)
+        relay_input = session_relay_port(ports, app, runtime, "Launchpad S")
     except (OSError, ValueError, IndexError):
         # Clear can disconnect the known physical and bus sources while the
         # relay is unavailable. Relay inputs still require verified ownership.
@@ -285,7 +306,7 @@ def select_session_ports(ports, app, runtime, *, clear=False):
             return selected
         raise
     if relay_input is not None:
-        selected["launchpad_input"] = relay_input
+        selected["launchpad_input"] = relay_input["address"]
     return selected
 
 
@@ -351,16 +372,19 @@ def main(argv=None):
     parser.add_argument("--reconnect", action="store_true",
                         help="restore a lost Launchpad subscription into Bome's already-open input")
     parser.add_argument("--xl-state", default="null", help=argparse.SUPPRESS)
+    parser.add_argument("--relay", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.reconnect and (args.command != "route" or args.mode != "bome"):
         parser.error("--reconnect requires route --mode bome")
+    if args.relay and args.command != "maintain-xl":
+        parser.error("--relay requires maintain-xl")
     root = Path(__file__).resolve().parents[1]
     runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or os.environ.get("XDG_STATE_HOME")
                    or Path.home() / ".local/state") / "waydaw"
     if args.command == "maintain-xl":
         if not args.apply:
             parser.error("maintain-xl requires --apply")
-        status, receipt = maintain_launch_control(root, runtime, json.loads(args.xl_state))
+        status, receipt = maintain_launch_control(root, runtime, json.loads(args.xl_state), relay=args.relay)
         print(status, json.dumps(receipt, separators=(",", ":")), sep="\n")
         return 0
     ports, links = snapshot()

@@ -326,6 +326,25 @@ client 180: 'Launch Control XL' [type=user,pid=8800]
                                  ("restart_required", self.disconnected))
             run.assert_not_called()
 
+    def test_replaced_relay_restores_only_the_original_live_subscription(self):
+        original = {"owner": self.route["owner"], "address": "130:1",
+                    "destination": self.route["destination"], "generation": [9000, 24]}
+        prior = {"route": original, "disconnected": False}
+        replacement = {**original, "generation": [9100, 37]}
+        with patch.object(midi, "guarded_application", return_value=self.app), \
+             patch.object(midi, "snapshot", side_effect=[({}, self.baseline), ({}, self.baseline),
+                                                        ({}, self.baseline | {("130:1", "129:0")}),
+                                                        ({}, self.baseline)]), \
+             patch.object(midi, "launch_control_relay_route", return_value=replacement) as route, \
+             patch.object(midi.subprocess, "run") as run:
+            self.assertEqual(midi.maintain_launch_control(ROOT, ROOT, prior, relay=True),
+                             ("restored", {"route": replacement, "disconnected": False}))
+            route.return_value = {**replacement, "address": "132:1"}
+            self.assertEqual(midi.maintain_launch_control(ROOT, ROOT, prior, relay=True),
+                             ("restart_required", prior))
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0], ["aconnect", "130:1", "129:0"])
+
 
 class MidiCommandTests(unittest.TestCase):
     def setUp(self):

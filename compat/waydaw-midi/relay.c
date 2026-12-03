@@ -274,7 +274,11 @@ int main(void)
     struct pollfd poll_input = { 0 };
     if (input < 0 || snd_seq_poll_descriptors(seq, &poll_input, 1, POLLIN) != 1)
         goto done;
-    puts("controller_relay=ready");
+    int client = snd_seq_client_id(seq);
+    if (client < 0)
+        goto done;
+    printf("controller_relay=ready launchpad=%d:%d xl=%d:%d\n",
+           client, controllers[0].output, client, controllers[1].output);
 
     long long next_scan = 0;
     while (!stop_signal) {

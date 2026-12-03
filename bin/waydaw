@@ -151,7 +151,7 @@ preflight() {
   done
   timeout 5 "$ROOT_DIR/bin/ableton-kwin-decoration-controller" --status || fail 'KWin scripting is unavailable.'
   timeout 5 systemctl --user is-active --quiet pipewire.service || fail 'PipeWire user service is not active.'
-  if [[ "$with_bome" == 1 ]]; then
+  if [[ "$with_bome" == 1 && "$command" == check ]]; then
     "$ROOT_DIR/bin/bome-session" check || exit 1
     command -v systemd-run >/dev/null || fail 'Start with Bome requires systemd-run.'
   fi
@@ -165,6 +165,8 @@ start_bome() {
   case "$state" in
     session=recovery-required*) fail 'Run waydaw bome stop to recover Bome before starting it.' ;;
     session=stopped*)
+      "$ROOT_DIR/bin/bome-session" check || exit 1
+      command -v systemd-run >/dev/null || fail 'Start with Bome requires systemd-run.'
       service="$(waydaw_app_service_name "$runtime_dir" bome)"
       if waydaw_start_app_service "$runtime_dir" bome "$ROOT_DIR/bin/bome-session" start; then
         new_service=1
@@ -180,6 +182,7 @@ start_bome() {
         fi
         fail 'Bome belongs to a different WayDAW checkout.' ;;
       session=recovery-required*) fail 'Bome startup failed. Run waydaw bome stop to recover its session.' ;;
+      session=degraded*) fail 'The shared MIDI controller relay for Bome failed. See waydaw bome status.' ;;
       session=stopped*)
         if [[ "$new_service" != 1 ]] || ! systemctl --user is-active --quiet "$service" 6>&- 8>&- 9>&-; then
           fail 'Bome exited during startup. See the Bome session log or its user service journal.'
@@ -424,19 +427,27 @@ notify_runtime_failure() {
 
 check_controller_relay_runtime() {
   local closing="${1:-0}" message title=""
-  [[ "$controller_relay_enabled" == 1 && "$controller_relay_runtime_failed" == 0 ]] || return 0
+  [[ "$controller_relay_enabled" == 1 ]] || return 0
   # Check once more on Live exit so a late relay failure still reaches the log.
   if [[ "$closing" == 0 ]]; then
     (( SECONDS >= controller_relay_check )) || return 0
     controller_relay_check=$((SECONDS + 1))
   fi
-  waydaw_controller_relay_failed "$log_dir/session.log" "$runtime_dir/controller-relay.state" || return 0
+  if ! waydaw_controller_relay_failed "$log_dir/session.log" "$runtime_dir/controller-relay.state"; then
+    if [[ "$controller_relay_runtime_failed" == 1 ]]; then
+      printf 'controller_relay=restored\n' || true
+      controller_relay_runtime_failed=0
+      controller_relay_notified=0
+    fi
+    return 0
+  fi
+  [[ "$controller_relay_runtime_failed" == 0 ]] || return 0
   controller_relay_runtime_failed=1
   message='The MIDI controller relay has stopped or changed ownership.'
   message+=" Controller input through the relay is unavailable. See $relay_log."
   controller_relay_failure="$message"
   if [[ "$closing" == 0 && ! -f "$log_dir/ableton.result" ]]; then
-    message+=' Live remains open so you can save before restarting WayDAW.'
+    message+=' Live remains open while WayDAW attempts to restore MIDI.'
     title='WayDAW: MIDI controller relay stopped'
   fi
   printf 'WARN: %s\n' "$message" >&2 || true

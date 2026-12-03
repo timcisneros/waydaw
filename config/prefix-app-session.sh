@@ -42,7 +42,8 @@ if [[ "${1:-}" == status && $# == 1 ]]; then
       printf 'session=busy\n'
       exit 0
     fi
-    printf 'session=running\napp=%s\npid=%s\nprefix=%s\ncheckout=%s\nsession_log=%s/session.log\n' \
+    app_running_status "${session[5]}"
+    printf 'app=%s\npid=%s\nprefix=%s\ncheckout=%s\nsession_log=%s/session.log\n' \
       "$app" "${session[0]}" "${session[2]}" "${session[3]}" "${session[5]}"
   elif [[ -e "$receipt" ]]; then
     printf 'session=recovery-required\napp=%s\n' "$app"

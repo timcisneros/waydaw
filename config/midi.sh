@@ -47,8 +47,11 @@ waydaw_join_controller_relay() {
   (
     flock -x -w 5 5 || exit 1
     if ! waydaw_worker_running "$runtime_dir/controllers.state"; then
-      waydaw_start_app_service "$runtime_dir" controllers python3 "$ROOT_DIR/config/controller-relay.py" \
-        "$runtime_dir" "$log" "$binary" || exit 1
+      # An existing service can be between native relay processes.
+      if [[ "$(waydaw_idle_session_status "$runtime_dir/controllers-owner.lock")" == stopped ]]; then
+        waydaw_start_app_service "$runtime_dir" controllers python3 "$ROOT_DIR/config/controller-relay.py" \
+          "$runtime_dir" "$log" "$binary" || exit 1
+      fi
       local deadline=$((SECONDS + 5))
       until waydaw_worker_running "$runtime_dir/controllers.state"; do
         (( SECONDS < deadline )) || exit 1
@@ -61,11 +64,16 @@ waydaw_join_controller_relay() {
 }
 
 waydaw_maintain_launch_control_xl() {
-  local root="$1" report status
+  local root="$1" relay_enabled="$2" report status
+  local -a input=()
   local config_file="${XDG_CONFIG_HOME:-$HOME/.config}/waydaw/launch-control-xl-reconnect"
-  [[ -f "$config_file" && ! -L "$config_file" ]] || return 0
+  if [[ "$relay_enabled" == 1 ]]; then
+    input=(--relay)
+  else
+    [[ -f "$config_file" && ! -L "$config_file" ]] || return 0
+  fi
   if report="$(timeout --kill-after=1 2 python3 "$root/config/midi-routing.py" \
-      maintain-xl --apply --xl-state "$waydaw_xl_state" 9>&- 8>&- 2>/dev/null)"; then
+      maintain-xl --apply --xl-state "$waydaw_xl_state" "${input[@]}" 9>&- 8>&- 6>&- 2>/dev/null)"; then
     status="${report%%$'\n'*}"
     waydaw_xl_state="${report#*$'\n'}"
     if [[ "$status" != "$waydaw_xl_status" ]]; then
@@ -81,7 +89,7 @@ waydaw_maintain_midi_routes() {
   local -a reconnect=()
   (( SECONDS >= waydaw_midi_next_check )) || return 0
   waydaw_midi_next_check=$((SECONDS + 2))
-  [[ "$relay_enabled" == 1 ]] || waydaw_maintain_launch_control_xl "$root"
+  waydaw_maintain_launch_control_xl "$root" "$relay_enabled"
   if [[ "$mode" != bome || ! -f "$runtime_dir/bome-session.state" ]]; then
     waydaw_midi_input_verified=0
     waydaw_midi_status=""

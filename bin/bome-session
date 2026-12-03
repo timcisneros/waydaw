@@ -58,6 +58,15 @@ app_status_ready() {
   [[ -f "$1/ready" && "$(<"$1/ready")" == ready ]]
 }
 
+app_running_status() {
+  if [[ -f "$1/controller-relay.ready" ]] &&
+      waydaw_controller_relay_failed "$1/session.log" "$runtime_dir/controller-relay.state"; then
+    printf 'session=degraded\ncontroller_relay=failed\n'
+  else
+    printf 'session=running\n'
+  fi
+}
+
 app_wait_ready() {
   local deadline=$((SECONDS + 45))
   until app_status_ready "$log_dir"; do

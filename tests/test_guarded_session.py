@@ -1189,7 +1189,7 @@ raise SystemExit(0 if Path(os.environ["TEST_MIDI_READY"]).exists() else 1)
         relay.parent.mkdir(parents=True)
         self.script(relay, '''
 echo relay-started >> "$TEST_EVENTS"
-echo controller_relay=ready
+echo 'controller_relay=ready launchpad=130:0 xl=130:1'
 trap 'echo relay-stopped >> "$TEST_EVENTS"; exit 0' TERM
 while :; do sleep .04; done
 ''')
@@ -1212,6 +1212,80 @@ while :; do sleep .04; done
         bome.communicate(timeout=5)
         self.wait_for(lambda: not (runtime / "controllers.state").exists())
         self.assertIn("relay-stopped", self.event_text())
+
+    def test_pair_reuses_running_bome_with_a_missing_default_project(self):
+        project = self.home / "Current routing.bmtp"
+        project.touch()
+        config = Path(self.env["XDG_CONFIG_HOME"]) / "waydaw/bome-project"
+        config.parent.mkdir(parents=True)
+        config.write_text(str(self.home / "Moved routing.bmtp") + "\n")
+        bome = self.start_command("bome", "start", "--", str(project))
+        self.wait_for(lambda: "session=running" in self.run_command("bome", "status").stdout, bome)
+        receipt = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw/bome-session.state"
+        owner = receipt.read_bytes()
+
+        live = self.launch("--with-bome", TEST_WINE_HOLD="1")
+        self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), live)
+        self.assertEqual(receipt.read_bytes(), owner)
+        self.assertEqual(self.run_command("bome", "stop").returncode, 0)
+        bome.communicate(timeout=5)
+        self.assertEqual(self.run_command("ableton", "stop").returncode, 0)
+        live.communicate(timeout=5)
+
+        result = self.run_command("start", "--with-bome")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("Bome project must be one readable absolute .bmtp path", result.stdout)
+        self.assertFalse(receipt.exists())
+
+    def test_bome_status_reports_shared_relay_failure_without_closing(self):
+        relay = self.root / ".local-tools/waydaw-midi/relay"
+        relay.parent.mkdir(parents=True)
+        failed = self.home / "relay-failed"
+        recovered = self.home / "relay-recovered"
+        mismatched = self.home / "relay-mismatched"
+        self.env.update(TEST_RELAY_FAILED=str(failed), TEST_RELAY_RECOVERED=str(recovered),
+                        TEST_RELAY_MISMATCHED=str(mismatched))
+        self.script(relay, '''
+if [[ -e "$TEST_RELAY_FAILED" ]]; then
+    if [[ ! -e "$TEST_RELAY_MISMATCHED" ]]; then
+        touch "$TEST_RELAY_MISMATCHED"
+        echo 'controller_relay=ready launchpad=133:0 xl=133:1'
+        while :; do sleep .04; done
+    fi
+    until [[ -e "$TEST_RELAY_RECOVERED" ]]; do sleep .04; done
+    echo 'controller_relay=ready launchpad=130:0 xl=130:1'
+    while :; do sleep .04; done
+fi
+echo 'controller_relay=ready launchpad=130:0 xl=130:1'
+until [[ -e "$TEST_RELAY_FAILED" ]]; do sleep .04; done
+exit 42
+''')
+        config = Path(self.env["XDG_CONFIG_HOME"]) / "waydaw/controller-relay"
+        config.parent.mkdir(parents=True)
+        config.touch()
+        bome = self.start_command("bome", "start")
+        live = self.launch(TEST_WINE_HOLD="1")
+        self.wait_for(lambda: "session=running" in self.run_command("bome", "status").stdout, bome)
+        self.wait_for(lambda: "Ableton Live 12 Suite.exe:" in self.event_text(), live)
+        runtime = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw"
+        records = {path: (runtime / path).read_bytes()
+                   for path in ("bome-session.state", "session.state", "controllers.state")}
+        failed.touch()
+        self.wait_for(lambda: not (runtime / "controllers.state").exists())
+        result = self.run_command("bome", "status")
+        self.assertIn("session=degraded\n", result.stdout)
+        self.assertIn("controller_relay=failed\n", result.stdout)
+        self.assertIsNone(bome.poll())
+        self.assertIn("session=degraded\n", self.run_command("ableton", "status").stdout)
+        relay_log = runtime / "controllers.log"
+        self.wait_for(lambda: "ALSA assigned different addresses" in relay_log.read_text())
+        self.assertIn("session=degraded\n", self.run_command("bome", "status").stdout)
+        recovered.touch()
+        self.wait_for(lambda: "controller_relay=restored" in self.session_log_text(), live)
+        self.assertIn("session=running\n", self.run_command("bome", "status").stdout)
+        self.assertIsNone(bome.poll())
+        for path, previous in records.items():
+            self.assertEqual((runtime / path).read_bytes(), previous)
 
     def test_bome_native_exit_status_is_independent_of_ableton(self):
         live = self.launch(TEST_WINE_HOLD="1")

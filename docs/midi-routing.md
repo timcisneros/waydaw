@@ -84,16 +84,23 @@ and retries any releases that ALSA rejects.
 If a Note On send returns an error, the relay still tracks the note for
 release because some subscribed receivers may already have received it.
 The relay exits after its last app releases it. It retries rejected note
-releases for up to half a second and logs any that remain pending at exit. If the relay fails
-during a session, `waydaw status` reports `session=degraded` and
-`controller_relay=failed`. WayDAW logs the failure and sends one desktop
-notification while Live is open when `notify-send` is available. You can save
-and close Live normally. The launcher records the failure and returns a nonzero
-exit code. KDE shows an error at close if the notification could not be sent
-or if Live or session cleanup failed.
+releases for up to half a second and logs any that remain pending at exit. If the
+native relay fails during a session, both `waydaw ableton status` and
+`waydaw bome status` report `session=degraded` and `controller_relay=failed`.
+Live also reports the outage in its log and sends a desktop notification when
+`notify-send` is available. Both apps stay open.
 
-With WayDAW closed, build the relay using your distribution's ALSA
-development headers and enable it in your local configuration.
+The shared service tries up to three replacements while an app still needs the
+relay. A replacement must reclaim the original ALSA addresses. Wine matches
+incoming events to those addresses. WayDAW can then restore the previously
+verified Launchpad input into Bome and the Launch Control XL input into Live.
+Use `waydaw ableton status` and `bin/bome-validation-check` to confirm recovery.
+If the relay stays degraded, save your work, close both apps and launch again
+so Wine can enumerate fresh ports. Closing Live with an unresolved relay
+failure returns a nonzero exit code.
+
+With Live and Bome closed, build or rebuild the relay using your distribution's
+ALSA development headers and enable it in your local configuration.
 
 ```sh
 ./compat/waydaw-midi/build.sh

@@ -30,9 +30,11 @@ Use Stop to cancel a launch or recover an abandoned WayDAW session.
 ```
 
 Use **Start with Bome** on the **WayDAW** entry to open Live and Bome together.
-WayDAW reuses an already-open managed Bome session. Each app can stay open when
-the other closes. The terminal commands use the same supervisors as the menu
-entries.
+WayDAW reuses an already-open, healthy Bome session from the same checkout.
+The configured default project is checked when starting a new Bome session.
+Run `./bin/waydaw check --with-bome` to verify the settings for a fresh launch.
+Each app can stay open when the other closes. The terminal commands use the
+same supervisors as the menu entries.
 
 ```sh
 ./bin/waydaw ableton start -- /absolute/path/to/project.als
