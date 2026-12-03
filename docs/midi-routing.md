@@ -48,9 +48,10 @@ Put `bome` in `${XDG_CONFIG_HOME:-~/.config}/waydaw/midi-route`, or set
 the desktop entry's **Start with Bome** action. The supervisor checks the route
 every two seconds. It waits for the project to open its physical input and
 MIDI Through output, connects the bus to the guarded Ableton instance, and
-removes physical/direct Bome bypasses into that instance. Connections to other
-applications remain untouched. It does not create Bome translators or routes
-inside a project.
+removes physical/direct Bome bypasses into that instance. Before each
+disconnection, it confirms the replacement link into Live and the Bome
+project's input and output subscriptions. Connections to other applications
+remain untouched. It does not create Bome translators or routes inside a project.
 
 After verifying a complete route once, maintenance can also resubscribe a
 reconnected Launchpad to Bome's already-open input. It requires one unambiguous

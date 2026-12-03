@@ -282,6 +282,11 @@ def known_live_sources(selected):
     return dict.fromkeys((selected["launchpad"], selected.get("launchpad_input"), selected["bus"]))
 
 
+def live_input_link(selected, mode):
+    source = selected["bus"] if mode == "bome" else selected.get("launchpad_input", selected["launchpad"])
+    return source, selected["ableton"]
+
+
 def changes(selected, links, mode, clear=False, bome_outputs=()):
     input_key = "launchpad_input" if "launchpad_input" in selected else "launchpad"
     required = {"ableton"} if clear else {"ableton", input_key}
@@ -294,11 +299,9 @@ def changes(selected, links, mode, clear=False, bome_outputs=()):
     if clear:
         return [("disconnect", src, selected["ableton"]) for src in sources
                 if src is not None and (src, selected["ableton"]) in links]
-    launchpad = (selected[input_key], selected["ableton"])
-    translated = (selected["bus"], selected["ableton"])
-    desired = {launchpad} if mode == "direct" else {translated}
+    desired = {live_input_link(selected, mode)}
     remove = {(src, selected["ableton"]) for src in (*sources, *bome_outputs) if src} - desired
-    # Establish translated output before removing an existing direct input.
+    # Establish the replacement path before removing an existing route.
     return [("connect", *pair) for pair in sorted(desired - links)] + [
         ("disconnect", *pair) for pair in sorted(remove & links)]
 
@@ -366,7 +369,8 @@ def main(argv=None):
         if not clear and not project_ready:
             raise RoutingError("Bome project ports are not connected: route Launchpad input to MIDI Through in Bome first")
         route_addresses = (*selected.values(), *bome_addresses["inputs"], *outputs)
-        for action, src, dst in plan:
+        for change in plan:
+            action, src, dst = change
             if guarded_application(root, runtime) != app:
                 raise RoutingError("Session changed before MIDI routing")
             if bome is not None and guarded_application(root, runtime, "bome") != bome:
@@ -385,6 +389,14 @@ def main(argv=None):
                 raise RoutingError("MIDI ports changed before routing")
             if bome is not None and bome_ports(current_ports, bome) != bome_addresses:
                 raise RoutingError("Bome ports changed before routing")
+            if needs_bome:
+                current_project = project_connections(current, bome_addresses, current_links)
+                if not current_project["output_connected"] or (
+                    not current_project["input_connected"] and change not in input_plan
+                ):
+                    raise RoutingError("Bome project subscriptions changed before MIDI routing")
+            if not clear and action == "disconnect" and live_input_link(current, args.mode) not in current_links:
+                raise RoutingError("Replacement MIDI route is missing before disconnecting the existing route")
             command = ["aconnect"] + (["-d"] if action == "disconnect" else []) + [src, dst]
             result = subprocess.run(command, capture_output=True, text=True, timeout=5)
             if result.returncode:

@@ -296,16 +296,60 @@ class MidiCommandTests(unittest.TestCase):
 
     def test_reconnect_apply_resubscribes_then_verifies_the_full_route(self):
         ports, _ = midi.parse_ports(INVENTORY)
-        links = {("128:1", "14:0"), ("14:0", "129:0")}
+        bome_input = ("20:0", "128:0")
+        direct = ("20:0", "129:0")
+        translated = ("14:0", "129:0")
+        initial = {("128:1", "14:0"), direct}
+        reconnected = initial | {bome_input}
+        both_routes = reconnected | {translated}
+        final = both_routes - {direct}
         bome = {"inputs": ["128:0"], "outputs": ["128:1"]}
-        with patch.object(midi, "snapshot", side_effect=[(ports, links), (ports, links),
-                          (ports, links | {("20:0", "128:0")})]), \
+        with patch.object(midi, "snapshot", side_effect=[(ports, links) for links in
+                          (initial, initial, reconnected, both_routes, final)]), \
              patch.object(midi, "bome_ports", return_value=bome), \
              patch.object(midi, "guarded_application", return_value=self.app), \
              patch.object(midi.subprocess, "run", return_value=Mock(returncode=0)) as run, \
              patch("builtins.print"):
             self.assertEqual(midi.main(["route", "--reconnect", "--apply"]), 0)
-            self.assertEqual(run.call_args.args[0], ["aconnect", "20:0", "128:0"])
+            self.assertEqual([call.args[0] for call in run.call_args_list],
+                             [["aconnect", *bome_input], ["aconnect", *translated], ["aconnect", "-d", *direct]])
+
+    def test_route_preserves_the_existing_link_if_the_replacement_loses_connectivity(self):
+        inventory = INVENTORY + "client 150: 'WINE midi driver' [type=user,pid=4300]\n    1 'WINE ALSA Output #1'\n"
+        ports, _ = midi.parse_ports(inventory)
+        direct = ("20:0", "129:0")
+        translated = ("14:0", "129:0")
+        bome_input = ("20:0", "128:0")
+        bome_output = ("150:1", "14:0")
+        bome = {"inputs": ["128:0"], "outputs": ["150:1"]}
+        cases = (
+            ("direct", direct, "Replacement MIDI route"),
+            ("bome", translated, "Replacement MIDI route"),
+            ("bome", bome_input, "Bome project subscriptions"),
+            ("bome", bome_output, "Bome project subscriptions"),
+        )
+        for mode, lost, error in cases:
+            with self.subTest(mode=mode, lost=lost):
+                existing, replacement = (translated, direct) if mode == "direct" else (direct, translated)
+                links = {existing, bome_input, bome_output}
+
+                def apply(command, **_):
+                    if command[1] == "-d":
+                        links.remove(tuple(command[2:]))
+                    else:
+                        links.add(tuple(command[1:]))
+                        links.remove(lost)
+                    return Mock(returncode=0)
+
+                with patch.object(midi, "snapshot", side_effect=lambda: (ports, set(links))), \
+                     patch.object(midi, "bome_ports", return_value=bome), \
+                     patch.object(midi, "guarded_application", return_value=self.app), \
+                     patch.object(midi.subprocess, "run", side_effect=apply) as run, \
+                     patch("builtins.print"):
+                    with self.assertRaisesRegex(midi.RoutingError, error):
+                        midi.main(["route", "--mode", mode, "--apply"])
+                    self.assertEqual([call.args[0] for call in run.call_args_list], [["aconnect", *replacement]])
+                    self.assertIn(existing, links)
 
     def test_reconnect_refuses_a_missing_relay_owner(self):
         ports, _ = midi.parse_ports(INVENTORY)
