@@ -103,6 +103,11 @@ Bome while the original grab was still held. Live saved and reopened the
 recovered Set, and both DAWs played their native test projects. Sustained
 concurrent recording remains unverified.
 
+Bome saved a new preset in the disposable routing project and reopened it in
+the dedicated prefix. Bome's scoped supervisor recovery left Live and the
+controller relay running. The configured Bome project kept its original
+checksum.
+
 ## Rollback
 
 Save work, close the apps, and verify that each status reports `session=stopped`.

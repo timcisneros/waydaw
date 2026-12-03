@@ -223,6 +223,15 @@ exit "${TEST_CLEANUP_FAIL:-0}"
             time.sleep(0.03)
         self.fail("Timed out waiting for fixture state")
 
+    @staticmethod
+    def lock_available(path):
+        with path.open("r") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+        return True
+
     def launch(self, *args, relative=False, **env):
         process = subprocess.Popen(
             ["./bin/waydaw" if relative else str(self.root / "bin/waydaw"), "start", *args],
@@ -1533,18 +1542,10 @@ exec /usr/bin/python3 "$@"
             process.kill()
             process.wait(timeout=2)
 
-            def session_lock_released():
-                path = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw/session.lock"
-                with path.open("r") as lock:
-                    try:
-                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    except BlockingIOError:
-                        return False
-                return True
-
             # A child can briefly hold the inherited lock after the supervisor
             # dies. Exercise the stale-session check once that handoff is over.
-            self.wait_for(session_lock_released)
+            lock = Path(self.env["XDG_RUNTIME_DIR"]) / "waydaw/session.lock"
+            self.wait_for(lambda: self.lock_available(lock))
             before = self.snapshot()
             result = self.run_command("start")
             self.assertNotEqual(result.returncode, 0, result.stdout)
@@ -2202,6 +2203,7 @@ fi
                                      143 if signal_to_send == signal.SIGTERM else -signal.SIGKILL)
                 if signal_to_send == signal.SIGKILL:
                     self.assertIn("session=recovery-required\napp=fl-studio", self.run_command("fl-studio", "status").stdout)
+                    self.wait_for(lambda: self.lock_available(runtime / "fl-studio.lock"))
                     self.assertIn("Session recovery required", self.run_command("fl-studio").stdout)
                 if signal_to_send != signal.SIGTERM:
                     stopped = self.run_command("fl-studio", "stop")
