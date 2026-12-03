@@ -129,25 +129,26 @@ record.setdefault('original_authorization', {})
 def save_record():
     write_file(state, json.dumps(record, indent=2) + '\n')
 
+def installed_icon_digest():
+    if fl_studio_icon.is_symlink() or not fl_studio_icon.is_file():
+        return None
+    current = read_file(fl_studio_icon, binary=True)
+    return sha256(current).hexdigest() if current is not None else None
+
 pending = record.pop('pending_install', {})
-if pending:
-    # The destination tells us whether the interrupted replacement took effect.
-    for name, content in pending.items():
-        if read_file(applications / name) == content:
-            record['installed'][name] = content
+pending_icon = record.pop('pending_fl_studio_icon_sha256', None)
+# The destinations tell us which interrupted replacements took effect.
+for name, content in pending.items():
+    if read_file(applications / name) == content:
+        record['installed'][name] = content
+if pending_icon is not None and installed_icon_digest() == pending_icon:
+    record['fl_studio_icon_sha256'] = pending_icon
+if pending or pending_icon is not None:
     save_record()
 
 def refresh_mime_cache():
     if applications.is_dir() and shutil.which('update-desktop-database'):
         subprocess.run(['update-desktop-database', str(applications)], check=True)
-
-def remove_fl_studio_icon():
-    digest = record.pop('fl_studio_icon_sha256', None)
-    if digest is None or fl_studio_icon.is_symlink() or not fl_studio_icon.is_file():
-        return
-    current = read_file(fl_studio_icon, binary=True)
-    if current is not None and sha256(current).hexdigest() == digest:
-        fl_studio_icon.unlink()
 
 if mode in ('--uninstall', '--uninstall-fl-studio'):
     for name, installed in list(record['installed'].items()):
@@ -167,9 +168,12 @@ if mode in ('--uninstall', '--uninstall-fl-studio'):
                 print(f'Removed {destination}')
         elif current is not None:
             print(f'Preserved independently changed entry: {destination}')
-        if name == fl_studio and current in (installed, None):
-            remove_fl_studio_icon()
         del record['installed'][name]
+        save_record()
+    if 'fl_studio_icon_sha256' in record and not os.path.lexists(applications / fl_studio):
+        digest = record.pop('fl_studio_icon_sha256')
+        if digest is not None and installed_icon_digest() == digest:
+            fl_studio_icon.unlink()
         save_record()
     refresh_mime_cache()
     raise SystemExit
@@ -229,9 +233,13 @@ def fl_icon_value():
     if (current is not None and current != png
             and sha256(current).hexdigest() != record.get('fl_studio_icon_sha256')):
         return desktop_string(str(icon))
-    record['fl_studio_icon_sha256'] = sha256(png).hexdigest()
+    digest = sha256(png).hexdigest()
     if current != png:
+        record['pending_fl_studio_icon_sha256'] = digest
+        save_record()
         write_file(fl_studio_icon, png, 0o644)
+        del record['pending_fl_studio_icon_sha256']
+    record['fl_studio_icon_sha256'] = digest
     return desktop_string(str(fl_studio_icon))
 
 if mode == '--install-fl-studio':

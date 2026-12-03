@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+import zlib
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -2595,13 +2596,7 @@ exit 17
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(desktop.read_text(), original)
 
-    def test_desktop_uninstall_recovers_an_interrupted_reinstall(self):
-        applications = Path(self.env["XDG_DATA_HOME"]) / "applications"
-        name = "wine/Programs/Ableton Live 12 Suite.desktop"
-        desktop = applications / name
-        desktop.parent.mkdir(parents=True)
-        receipt = Path(self.env["XDG_STATE_HOME"]) / "waydaw/desktop-install.json"
-        original = '[Desktop Entry]\nName=Ableton\nType=Application\nExec=wine original.lnk\n'
+    def interrupt_desktop_replace(self, destination, stage):
         fault = self.fake / "sitecustomize.py"
         fault.write_text('''
 import os
@@ -2617,6 +2612,16 @@ def interrupted_replace(source, destination):
 
 os.replace = interrupted_replace
 ''')
+        return {"PYTHONPATH": str(self.fake), "TEST_DESKTOP_TARGET": str(destination),
+                "TEST_DESKTOP_INTERRUPT": stage}
+
+    def test_desktop_uninstall_recovers_an_interrupted_reinstall(self):
+        applications = Path(self.env["XDG_DATA_HOME"]) / "applications"
+        name = "wine/Programs/Ableton Live 12 Suite.desktop"
+        desktop = applications / name
+        desktop.parent.mkdir(parents=True)
+        receipt = Path(self.env["XDG_STATE_HOME"]) / "waydaw/desktop-install.json"
+        original = '[Desktop Entry]\nName=Ableton\nType=Application\nExec=wine original.lnk\n'
         for scenario in ("before", "after", "independent edit"):
             with self.subTest(scenario=scenario):
                 desktop.write_text(original)
@@ -2624,11 +2629,8 @@ os.replace = interrupted_replace
                 self.assertEqual(result.returncode, 0, result.stdout)
                 previous = desktop.read_text()
                 self.root = self.root.rename(self.root.with_name(f"updated checkout {scenario}"))
-                result = self.run_command(executable="install-waydaw-desktop", env={
-                    "PYTHONPATH": str(self.fake),
-                    "TEST_DESKTOP_TARGET": str(desktop),
-                    "TEST_DESKTOP_INTERRUPT": "after" if scenario == "after" else "before",
-                })
+                result = self.run_command(executable="install-waydaw-desktop", env=self.interrupt_desktop_replace(
+                    desktop, "after" if scenario == "after" else "before"))
                 if scenario == "after":
                     self.assertEqual(result.returncode, 73, result.stdout)
                     self.assertIn(str(self.root), desktop.read_text())
@@ -2645,6 +2647,54 @@ os.replace = interrupted_replace
                 self.assertEqual(result.returncode, 0, result.stdout)
                 self.assertEqual(desktop.read_text(), expected)
                 self.assertEqual(json.loads(receipt.read_text())["installed"], {})
+
+    def test_desktop_uninstall_recovers_an_interrupted_fl_studio_icon_update(self):
+        def png_chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+        source = self.home / ("WinePrefixes/fl-studio-waydaw/drive_c/Program Files/Image-Line/"
+                              "FL Studio 2026/Data/System/icon.ico")
+        source.parent.mkdir(parents=True)
+
+        def supply_icon(color):
+            png = b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
+            png += png_chunk(b"IDAT", zlib.compress(b"\x00" + color)) + png_chunk(b"IEND", b"")
+            source.write_bytes(struct.pack("<HHHBBBBHHII", 0, 1, 1, 1, 1, 0, 0, 1, 32, len(png), 22) + png)
+            return png
+
+        for prior_install, stage, edited in ((False, "after", False), (True, "before", False),
+                                             (True, "after", False), (True, "after", True)):
+            with self.subTest(prior_install=prior_install, stage=stage, edited=edited):
+                scenario = f"{prior_install}-{stage}-{edited}"
+                data_home = Path(self.env["XDG_DATA_HOME"]) / scenario
+                state_home = Path(self.env["XDG_STATE_HOME"]) / scenario
+                env = {"XDG_DATA_HOME": str(data_home), "XDG_STATE_HOME": str(state_home)}
+                icon = data_home / "waydaw/icons/fl-studio.png"
+                desktop = data_home / "applications/com.timcis.WayDAW.FLStudio.desktop"
+                receipt = state_home / "waydaw/desktop-install.json"
+                if prior_install:
+                    previous = supply_icon(b"\xff\x00\x00\xff")
+                    result = self.run_command("--install-fl-studio", executable="install-waydaw-desktop", env=env)
+                    self.assertEqual(result.returncode, 0, result.stdout)
+                    self.assertEqual(icon.read_bytes(), previous)
+                updated = supply_icon(b"\x00\xff\x00\xff")
+                result = self.run_command("--install-fl-studio", executable="install-waydaw-desktop",
+                                          env={**env, **self.interrupt_desktop_replace(icon, stage)})
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(icon.read_bytes(), updated if stage == "after" else previous)
+                if edited:
+                    independent = supply_icon(b"\x00\x00\xff\xff")
+                    icon.write_bytes(independent)
+                result = self.run_command("--uninstall-fl-studio", executable="install-waydaw-desktop", env=env)
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertFalse(desktop.exists())
+                if edited:
+                    self.assertEqual(icon.read_bytes(), independent)
+                else:
+                    self.assertFalse(icon.exists())
+                saved = json.loads(receipt.read_text())
+                self.assertNotIn("fl_studio_icon_sha256", saved)
+                self.assertNotIn("pending_fl_studio_icon_sha256", saved)
 
     def test_desktop_uninstall_preserves_independent_edits(self):
         desktop = Path(self.env["XDG_DATA_HOME"]) / "applications/wine/Programs/Ableton Live 12 Suite.desktop"
