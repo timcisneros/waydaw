@@ -141,6 +141,13 @@ while [[ ! -e "$TEST_STOP" ]]; do sleep 0.05; done
 exit "${TEST_WINE_FINAL_EXIT:-0}"
 ''')
         self.script(runner / "wineserver", '''
+state="${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}}/waydaw/session.state"
+if [[ "$1" == -w && -f "$state" ]]; then
+    mapfile -t session < "$state"
+    log="${session[4]:-}"
+    # The read-only Ableton probe succeeds independently of cleanup faults.
+    if [[ "$log" == */session.log && -f "${log%/*}/preflight" ]]; then exit 0; fi
+fi
 printf 'wineserver:%s:%s\\n' "$WINEPREFIX" "$*" >> "$TEST_EVENTS"
 [[ "$1" != -k ]] || touch "$TEST_STOP"
 exit "${TEST_CLEANUP_FAIL:-0}"
@@ -1770,6 +1777,81 @@ exec /usr/bin/python3 "$@"
         self.assertFalse(bridge.exists())
         self.assertNotIn("wineserver:", self.event_text())
         self.assertIsNone(application.poll())
+
+    def test_ableton_start_leaves_an_occupied_copied_prefix_alone(self):
+        self.script(self.runner / "wineserver", '''
+printf 'wineserver:%s:%s\\n' "$WINEPREFIX" "$*" >> "$TEST_EVENTS"
+if [[ "$1" == -w && ! -e "$TEST_STOP" ]]; then exit 124; fi
+[[ "$1" != -k ]] || touch "$TEST_STOP"
+''')
+        self.script(self.fake / "kdialog", 'printf "dialog:%s\\n" "$4" >> "$TEST_EVENTS"')
+        copied_dll = self.prefix / "drive_c/windows/system32/d3d11.dll"
+        copied_dll.write_bytes(b"replaceable drift")
+        application = subprocess.Popen(
+            [self.runner / "wine", "independent-session.exe"],
+            env={**self.env, "WINEPREFIX": str(self.prefix), "TEST_WINE_HOLD": "1"},
+        )
+        self.processes.append(application)
+        self.wait_for(lambda: "independent-session.exe:" in self.event_text(), application)
+
+        for options in ((), ("--with-bome",)):
+            with self.subTest(options=options):
+                self.events.unlink()
+                result = self.run_command("start", *options, executable="waydaw-desktop")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("dialog:Close applications in the copied Ableton prefix", self.event_text())
+                self.assertIn(f"wineserver:{self.prefix}:-w", self.event_text())
+                self.assertNotIn("Ableton Live 12 Suite.exe:", self.event_text())
+                self.assertNotIn("MIDITranslator.exe:", self.event_text())
+                self.assertNotIn(":-k", self.event_text())
+                self.assertEqual(copied_dll.read_bytes(), b"replaceable drift")
+                self.assertIsNone(application.poll())
+                self.assertIn("session=stopped", self.run_command("status").stdout)
+
+        self.stop.touch()
+        application.wait(timeout=4)
+        result = self.run_command("start")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Ableton Live 12 Suite.exe:", self.event_text())
+        self.assertEqual(copied_dll.read_bytes(), b"fixture d3d11")
+
+    def test_stop_cancels_fl_studio_during_the_wine_version_check(self):
+        self.make_fl_studio_fixture()
+        ready, release = self.home / "version-ready", self.home / "version-release"
+        signalled = self.home / "stop-signalled"
+        self.script(self.fake / "wine", f'''
+if [[ "$1" == --version ]]; then
+    touch "$TEST_VERSION_READY"
+    while [[ ! -e "$TEST_VERSION_RELEASE" ]]; do sleep .02; done
+    printf 'wine-11.21\\n'
+    exit
+fi
+exec "{self.runner}/wine" "$@"
+''')
+        self.script(self.fake / "python3", '''
+if [[ "$1" == */session-worker.py && "$2" == terminate ]]; then
+    /usr/bin/python3 "$@"
+    touch "$TEST_STOP_SIGNALLED"
+    exit
+fi
+exec /usr/bin/python3 "$@"
+''')
+        launch = self.start_command("fl-studio", env={
+            "TEST_VERSION_READY": str(ready), "TEST_VERSION_RELEASE": str(release),
+        })
+        try:
+            self.wait_for(ready.exists, launch)
+            self.assertIn("session=busy", self.run_command("status").stdout)
+            stop = self.start_command("stop", env={"TEST_STOP_SIGNALLED": str(signalled)})
+            self.wait_for(signalled.exists, stop)
+        finally:
+            release.touch()
+        output, _ = stop.communicate(timeout=8)
+        self.assertEqual(stop.returncode, 0, output)
+        output, _ = launch.communicate(timeout=8)
+        self.assertEqual(launch.returncode, 143, output)
+        self.assertEqual(self.event_text(), "")
+        self.assertIn("session=stopped", self.run_command("status").stdout)
 
     def test_stop_waits_for_fl_studio_ownership_before_dispatch(self):
         self.make_fl_studio_fixture()

@@ -368,6 +368,9 @@ authorization_pid=""
 write_session "$$" "$birth_time" "$log_dir/session.log"
 exec 7>&-
 preflight "$@"
+# An independently launched application may still be using the copied prefix.
+timeout --kill-after=1 5 env WINEPREFIX="$prefix" "$runner/wineserver" -w 9>&- 8>&- ||
+  fail 'Close applications in the copied Ableton prefix before retrying.'
 rm -f -- "$log_dir/preflight"
 
 launch_worker() {

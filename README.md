@@ -30,8 +30,10 @@ The launcher applies `pw-jack` itself. For a full session with Bome:
 ./bin/waydaw start --with-bome
 ```
 
-Bome and Ableton use the same copied prefix and Proton runner. The supervisor
-starts an optional ALSA-to-JACK bridge if none exists. Each launcher has a
+Bome and Ableton use the same copied prefix and Proton runner. Start checks
+that the prefix is idle before preparing it and leaves existing Wine
+applications running if the prefix is occupied. The supervisor starts an
+optional ALSA-to-JACK bridge if none exists. Each launcher has a
 recorded process-group owner. Cleanup cancels and terminates these groups
 before shutting down the copied-prefix wineserver and unloading the runtime
 KWin controller. It checks owner identity before signalling a group, allows
@@ -121,8 +123,9 @@ location, `C:\Program Files\Image-Line\FL Studio 2026\FL64.exe`. Use Wine
 
 KDE lists **FL Studio (WayDAW)**. The FL Studio and Ableton launchers share the
 WayDAW session lock. Close one normally before starting the other. FL Studio
-uses its own Wine settings and the desktop audio stack. The Ableton recording
-profile and controller routes apply to Ableton sessions.
+uses its own Wine settings and the desktop audio stack. Stop can cancel its
+launch while the Wine version check is running. The Ableton recording profile
+and controller routes apply to Ableton sessions.
 
 `./bin/waydaw status` identifies an open FL Studio session. Save your work and
 close FL Studio normally. If its launcher was interrupted, use

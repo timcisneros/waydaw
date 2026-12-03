@@ -122,17 +122,6 @@ else
 fi
 wineserver="${wine%/*}/wineserver"
 [[ -x "$wineserver" ]] || fail 'The selected Wine installation is missing wineserver.'
-version="$(timeout --kill-after=1 5 "$wine" --version)" || {
-  case "$?" in
-    124|137) fail "Wine version check timed out: $wine --version" ;;
-    *) fail "Cannot read the Wine version: $wine --version" ;;
-  esac
-}
-# Wine 11.21 fixed signature verification for newer Image-Line executables.
-if [[ ! "$version" =~ ^wine-([0-9]+)\.([0-9]+) ]] ||
-    (( BASH_REMATCH[1] < 11 || (BASH_REMATCH[1] == 11 && BASH_REMATCH[2] < 21) )); then
-  fail "FL Studio requires Wine 11.21 or newer (found $version)."
-fi
 prefixes="$(realpath -e -- "$HOME/WinePrefixes")" || fail 'WinePrefixes directory missing.'
 prefix="$prefixes/fl-studio-waydaw"
 executable="$prefix/drive_c/Program Files/Image-Line/FL Studio 2026/FL64.exe"
@@ -149,14 +138,6 @@ if [[ -e "$receipt" ]] || waydaw_ableton_recovery_pending "$runtime_dir"; then
   fail 'Session recovery required; run waydaw stop before starting FL Studio.'
 fi
 
-export WINEPREFIX="$prefix" WINEDEBUG=-all
-export WINEDLLOVERRIDES='winemenubuilder.exe=d'
-if [[ -n "${wine_runtime:-}" ]] && (( ! native_startup )); then
-  export WINE_X11_UNCLIP_ALPHA=1
-fi
-if [[ -f "$config_dir/fl-studio-disable-wine-bluetooth" ]]; then
-  WINEDLLOVERRIDES+=';winebth.sys=d'
-fi
 mkdir -p -- "$log_root"
 log_dir="$(mktemp -d "$log_root/$(date +%Y%m%d-%H%M%S)-FL-XXXXXX")"
 touch "$log_dir/preflight"
@@ -192,6 +173,26 @@ printf '%s\n' "$$" "$birth" "$prefix" "$ROOT_DIR" "$wineserver" "$log_dir" > "$t
 mv -- "$temporary" "$receipt"
 exec 7>&-
 
+version="$(timeout --kill-after=1 5 "$wine" --version 9>&- 8>&-)" || {
+  case "$?" in
+    124|137) fail "Wine version check timed out: $wine --version" ;;
+    *) fail "Cannot read the Wine version: $wine --version" ;;
+  esac
+}
+# Wine 11.21 fixed signature verification for newer Image-Line executables.
+if [[ ! "$version" =~ ^wine-([0-9]+)\.([0-9]+) ]] ||
+    (( BASH_REMATCH[1] < 11 || (BASH_REMATCH[1] == 11 && BASH_REMATCH[2] < 21) )); then
+  fail "FL Studio requires Wine 11.21 or newer (found $version)."
+fi
+
+export WINEPREFIX="$prefix" WINEDEBUG=-all
+export WINEDLLOVERRIDES='winemenubuilder.exe=d'
+if [[ -n "${wine_runtime:-}" ]] && (( ! native_startup )); then
+  export WINE_X11_UNCLIP_ALPHA=1
+fi
+if [[ -f "$config_dir/fl-studio-disable-wine-bluetooth" ]]; then
+  WINEDLLOVERRIDES+=';winebth.sys=d'
+fi
 # An independently launched instance may still own the isolated prefix.
 timeout --kill-after=1 5 "$wineserver" -w 9>&- 8>&- || fail 'Close applications in the FL Studio prefix before retrying.'
 rm -f -- "$log_dir/preflight"
