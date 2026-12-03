@@ -26,9 +26,11 @@ def installed_launcher(applications, receipt, launcher=None):
         if record.get("version") != 1 or record.get("applications") != str(applications):
             return None
         installed = record["installed"]
+        pending = record.get("pending_install", {})
         for name in names:
             path = applications / name
-            if name in installed and path.is_file() and not path.is_symlink() and path.read_text() == installed[name]:
+            if ((name in installed or name in pending) and path.is_file() and not path.is_symlink()
+                    and path.read_text() in (installed.get(name), pending.get(name))):
                 return path
     except (OSError, ValueError, KeyError, AttributeError, TypeError):
         pass

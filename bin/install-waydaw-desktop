@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 command -v python3 >/dev/null || { echo 'ERROR: python3 is required to install the desktop entry.' >&2; exit 1; }
 python3 - "$ROOT_DIR" "${1:---install}" <<'PY'
+import fcntl
 import json
 from hashlib import sha256
 import os
@@ -96,6 +97,17 @@ def write_file(path, content, permissions=0o600):
         if temporary and os.path.exists(temporary):
             os.unlink(temporary)
 
+# The receipt is replaced atomically, so serialize updates with a separate lock.
+state.parent.mkdir(parents=True, exist_ok=True)
+lock = os.open(state.with_suffix('.lock'), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+fcntl.flock(lock, fcntl.LOCK_EX)
+
+def valid_entries(entries):
+    return isinstance(entries, dict) and all(
+        name in (dedicated, ableton, authorization, fl_studio, *wine_authorization) and isinstance(content, str)
+        for name, content in entries.items()
+    )
+
 saved = read_file(state)
 try:
     record = json.loads(saved) if saved else {
@@ -105,9 +117,8 @@ except ValueError:
     raise SystemExit(f'Invalid desktop installation record: {state}')
 if (not isinstance(record, dict)
         or record.get('version') != 1 or record.get('applications') != str(applications)
-        or not isinstance(record.get('installed'), dict)
-        or any(name not in (dedicated, ableton, authorization, fl_studio, *wine_authorization) or not isinstance(content, str)
-               for name, content in record['installed'].items())
+        or not valid_entries(record.get('installed'))
+        or not valid_entries(record.get('pending_install', {}))
         or not isinstance(record.get('original_ableton'), (str, type(None)))
         or not isinstance(record.get('original_authorization', {}), dict)
         or any(name not in wine_authorization or not isinstance(content, str)
@@ -117,6 +128,14 @@ record.setdefault('original_authorization', {})
 
 def save_record():
     write_file(state, json.dumps(record, indent=2) + '\n')
+
+pending = record.pop('pending_install', {})
+if pending:
+    # The destination tells us whether the interrupted replacement took effect.
+    for name, content in pending.items():
+        if read_file(applications / name) == content:
+            record['installed'][name] = content
+    save_record()
 
 def refresh_mime_cache():
     if applications.is_dir() and shutil.which('update-desktop-database'):
@@ -247,10 +266,13 @@ else:
 for name, content in entries.items():
     destination = applications / name
     read_file(destination)
-    record['installed'][name] = content
-    # Save the original and intended content before changing the shortcut.
+    # Retain the last installed content until the replacement succeeds.
+    record['pending_install'] = {name: content}
     save_record()
     write_file(destination, content, 0o644)
+    record['installed'][name] = content
+    del record['pending_install']
+    save_record()
     print(f'Installed {destination}')
 refresh_mime_cache()
 print(f'Installation record and original shortcut: {state}')

@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import signal
 import struct
@@ -2585,6 +2586,57 @@ exit 17
         result = self.run_command("--uninstall", executable="install-waydaw-desktop")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(desktop.read_text(), original)
+
+    def test_desktop_uninstall_recovers_an_interrupted_reinstall(self):
+        applications = Path(self.env["XDG_DATA_HOME"]) / "applications"
+        name = "wine/Programs/Ableton Live 12 Suite.desktop"
+        desktop = applications / name
+        desktop.parent.mkdir(parents=True)
+        receipt = Path(self.env["XDG_STATE_HOME"]) / "waydaw/desktop-install.json"
+        original = '[Desktop Entry]\nName=Ableton\nType=Application\nExec=wine original.lnk\n'
+        fault = self.fake / "sitecustomize.py"
+        fault.write_text('''
+import os
+replace = os.replace
+
+def interrupted_replace(source, destination):
+    if os.fspath(destination) != os.environ["TEST_DESKTOP_TARGET"]:
+        return replace(source, destination)
+    if os.environ["TEST_DESKTOP_INTERRUPT"] == "before":
+        raise OSError("simulated shortcut replacement failure")
+    replace(source, destination)
+    os._exit(73)
+
+os.replace = interrupted_replace
+''')
+        for scenario in ("before", "after", "independent edit"):
+            with self.subTest(scenario=scenario):
+                desktop.write_text(original)
+                result = self.run_command(executable="install-waydaw-desktop")
+                self.assertEqual(result.returncode, 0, result.stdout)
+                previous = desktop.read_text()
+                self.root = self.root.rename(self.root.with_name(f"updated checkout {scenario}"))
+                result = self.run_command(executable="install-waydaw-desktop", env={
+                    "PYTHONPATH": str(self.fake),
+                    "TEST_DESKTOP_TARGET": str(desktop),
+                    "TEST_DESKTOP_INTERRUPT": "after" if scenario == "after" else "before",
+                })
+                if scenario == "after":
+                    self.assertEqual(result.returncode, 73, result.stdout)
+                    self.assertIn(str(self.root), desktop.read_text())
+                else:
+                    self.assertIn("simulated shortcut replacement failure", result.stdout)
+                    self.assertEqual(desktop.read_text(), previous)
+                select_launcher = runpy.run_path(str(self.root / "config/ableton-taskbar.py"))["installed_launcher"]
+                self.assertEqual(select_launcher(applications, receipt, "ableton"), desktop)
+                expected = original
+                if scenario == "independent edit":
+                    expected = previous + "X-User-Setting=keep\n"
+                    desktop.write_text(expected)
+                result = self.run_command("--uninstall", executable="install-waydaw-desktop")
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(desktop.read_text(), expected)
+                self.assertEqual(json.loads(receipt.read_text())["installed"], {})
 
     def test_desktop_uninstall_preserves_independent_edits(self):
         desktop = Path(self.env["XDG_DATA_HOME"]) / "applications/wine/Programs/Ableton Live 12 Suite.desktop"
